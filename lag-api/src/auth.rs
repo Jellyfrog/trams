@@ -1,19 +1,11 @@
 use std::path::PathBuf;
 
-use axum::extract::Query;
-use axum::response::Html;
-use axum::routing::get;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use chrono::Utc;
-use rand::Rng;
-use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use crate::error::{LagError, Result};
-use crate::models::TokenResponse;
+use crate::models::{DeviceCodeResponse, TokenResponse};
 
 const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
     ChannelMessage.Read.All ChannelMessage.Send Chat.ReadWrite \
@@ -83,150 +75,72 @@ impl AuthManager {
         Ok(true)
     }
 
-    /// Start interactive browser-based login using Authorization Code + PKCE.
-    ///
-    /// Opens the user's browser to the Microsoft login page. A temporary local
-    /// HTTP server receives the callback with the authorization code, which is
-    /// then exchanged for tokens.
-    pub async fn start_interactive_login(&self) -> Result<()> {
-        // Generate PKCE code verifier (128 random bytes, base64url-encoded).
-        let verifier_bytes: Vec<u8> = (0..128).map(|_| rand::rng().random::<u8>()).collect();
-        let code_verifier = URL_SAFE_NO_PAD.encode(&verifier_bytes);
+    /// Start the device code flow. Returns the device code response so the
+    /// caller can display the user code and verification URI.
+    pub async fn start_device_code_flow(&self) -> Result<DeviceCodeResponse> {
+        let resp = self
+            .http
+            .post(format!("{}/devicecode", self.authority))
+            .form(&[
+                ("client_id", self.client_id.as_str()),
+                ("scope", GRAPH_SCOPES),
+            ])
+            .send()
+            .await?;
 
-        // Compute S256 code challenge.
-        let mut hasher = Sha256::new();
-        hasher.update(code_verifier.as_bytes());
-        let code_challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
-
-        // Random state parameter.
-        let state_bytes: Vec<u8> = (0..32).map(|_| rand::rng().random::<u8>()).collect();
-        let state = URL_SAFE_NO_PAD.encode(&state_bytes);
-
-        // Bind a temporary server on a random port.
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
-            LagError::Auth(format!("Failed to bind callback server: {e}"))
-        })?;
-        let port = listener.local_addr().map_err(|e| {
-            LagError::Auth(format!("Failed to get callback port: {e}"))
-        })?.port();
-        let redirect_uri = format!("http://localhost:{port}/callback");
-
-        // Build the authorize URL.
-        let authorize_url = format!(
-            "{}/authorize?client_id={}&response_type=code&redirect_uri={}&scope={}&\
-             code_challenge={}&code_challenge_method=S256&state={}",
-            self.authority,
-            urlencoding::encode(&self.client_id),
-            urlencoding::encode(&redirect_uri),
-            urlencoding::encode(GRAPH_SCOPES),
-            urlencoding::encode(&code_challenge),
-            urlencoding::encode(&state),
-        );
-
-        // Channel to receive the callback result.
-        let (tx, rx) = tokio::sync::oneshot::channel::<CallbackResult>();
-        let tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
-
-        // Build the callback handler.
-        let app = axum::Router::new().route(
-            "/callback",
-            get({
-                let tx = tx.clone();
-                move |query: Query<CallbackQuery>| async move {
-                    let result = if let Some(error) = &query.error {
-                        let desc = query.error_description.as_deref().unwrap_or("Unknown error");
-                        CallbackResult::Error(format!("{error}: {desc}"))
-                    } else if let (Some(code), Some(st)) = (&query.code, &query.state) {
-                        CallbackResult::Success {
-                            code: code.clone(),
-                            state: st.clone(),
-                        }
-                    } else {
-                        CallbackResult::Error("Missing code or state in callback".into())
-                    };
-
-                    let is_success = matches!(result, CallbackResult::Success { .. });
-                    if let Some(tx) = tx.lock().await.take() {
-                        let _ = tx.send(result);
-                    }
-
-                    if is_success {
-                        Html(
-                            "<html><body style=\"font-family: sans-serif; text-align: center; \
-                             padding: 40px;\"><h2>Authentication successful!</h2>\
-                             <p>You can close this tab and return to the terminal.</p></body></html>"
-                                .to_string(),
-                        )
-                    } else {
-                        Html(
-                            "<html><body style=\"font-family: sans-serif; text-align: center; \
-                             padding: 40px;\"><h2>Authentication failed</h2>\
-                             <p>Please check the terminal for details.</p></body></html>"
-                                .to_string(),
-                        )
-                    }
-                }
-            }),
-        );
-
-        // Spawn the callback server.
-        let server_handle = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .ok();
-        });
-
-        // Open browser.
-        if let Err(e) = open::that(&authorize_url) {
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
             return Err(LagError::Auth(format!(
-                "Failed to open browser: {e}\nPlease open this URL manually:\n{authorize_url}"
+                "Device code request failed: {body}"
             )));
         }
 
-        // Wait for callback.
-        let result = rx.await.map_err(|_| {
-            LagError::Auth("Callback channel closed unexpectedly".into())
-        })?;
+        Ok(resp.json().await?)
+    }
 
-        // Shut down the callback server.
-        server_handle.abort();
+    /// Poll for token completion after the user authorizes the device code.
+    pub async fn poll_for_token(&self, device_code: &DeviceCodeResponse) -> Result<()> {
+        let interval = std::time::Duration::from_secs(device_code.interval.max(5));
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(device_code.expires_in);
 
-        match result {
-            CallbackResult::Success { code, state: received_state } => {
-                if received_state != state {
-                    return Err(LagError::Auth(
-                        "State mismatch — possible CSRF attack".into(),
-                    ));
-                }
-
-                // Exchange authorization code for tokens.
-                let resp = self
-                    .http
-                    .post(format!("{}/token", self.authority))
-                    .form(&[
-                        ("client_id", self.client_id.as_str()),
-                        ("grant_type", "authorization_code"),
-                        ("code", &code),
-                        ("redirect_uri", &redirect_uri),
-                        ("code_verifier", &code_verifier),
-                        ("scope", GRAPH_SCOPES),
-                    ])
-                    .send()
-                    .await?;
-
-                if !resp.status().is_success() {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(LagError::Auth(format!("Token exchange failed: {body}")));
-                }
-
-                let mut token: TokenResponse = resp.json().await?;
-                token.obtained_at = Utc::now();
-                self.save_token(&token).await?;
-                *self.token.write().await = Some(token);
-                info!("Authentication successful");
-                Ok(())
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(LagError::Auth("Device code expired".into()));
             }
-            CallbackResult::Error(msg) => Err(LagError::Auth(msg)),
+
+            tokio::time::sleep(interval).await;
+
+            let resp = self
+                .http
+                .post(format!("{}/token", self.authority))
+                .form(&[
+                    ("client_id", self.client_id.as_str()),
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    ("device_code", device_code.device_code.as_str()),
+                ])
+                .send()
+                .await?;
+
+            let body = resp.text().await.unwrap_or_default();
+
+            if body.contains("authorization_pending") {
+                continue;
+            }
+
+            if body.contains("slow_down") {
+                tokio::time::sleep(interval).await;
+                continue;
+            }
+
+            let mut token: TokenResponse = serde_json::from_str(&body)
+                .map_err(|_| LagError::Auth(format!("Unexpected token response: {body}")))?;
+
+            token.obtained_at = Utc::now();
+            self.save_token(&token).await?;
+            *self.token.write().await = Some(token);
+            info!("Authentication successful");
+            return Ok(());
         }
     }
 
@@ -289,17 +203,4 @@ impl AuthManager {
     pub async fn is_authenticated(&self) -> bool {
         self.token.read().await.is_some()
     }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct CallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
-}
-
-enum CallbackResult {
-    Success { code: String, state: String },
-    Error(String),
 }

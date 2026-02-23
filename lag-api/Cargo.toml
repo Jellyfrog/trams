@@ -17,8 +17,3 @@ tracing = { workspace = true }
 url = { workspace = true }
 axum = "0.8"
 dirs = "6"
-rand = "0.9"
-sha2 = "0.10"
-base64 = "0.22"
-open = "5"
-urlencoding = "2"

@@ -8,7 +8,7 @@ Lag connects to Microsoft Teams via the Graph API using your work or school (Mic
 
 ## Features
 
-- **Browser-based authentication** — sign in via your browser using your own Azure AD app registration
+- **Device code authentication** — sign in via the Microsoft device code flow using your own Azure AD app registration
 - **Teams & channels** — browse all your joined teams and their channels
 - **1:1 and group chats** — view and participate in personal chats
 - **Send messages** — compose and send messages to channels and chats
@@ -54,17 +54,62 @@ lag-tui --config /path/to/config.toml --log-level debug
 
 ### First run
 
-Before launching, you need to register an app in the [Azure portal](https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) and add the client ID to your config:
+Before launching, you need to register an Azure AD app and add the client ID to your config. Follow the steps below.
 
-1. Register a new app (any name, single-tenant or multi-tenant)
-2. Under **Authentication**, add a **Mobile and desktop** platform with redirect URI `http://localhost`
-3. No client secret is needed (PKCE is used instead)
-4. Under **API permissions**, add the Microsoft Graph delegated permissions listed below
-5. Add `client_id = "your-app-id"` to `~/.config/lag/config.toml`
+#### 1. Navigate to App registrations
 
-Required delegated permissions: `User.Read`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`, `Chat.ReadWrite`, `ChatMessage.Read`, `ChatMessage.Send`.
+Open the [Azure portal App registrations blade](https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade). Sign in with your work or school account if prompted.
 
-On first launch, Lag will open your browser to the Microsoft login page. Sign in with your work/school account and the browser will redirect back to a local callback. The token is cached at `~/.cache/lag/token.json` and will be refreshed automatically on subsequent runs.
+#### 2. Register a new application
+
+Click **New registration** and fill in:
+
+- **Name** — anything you like, e.g. `Lag Teams TUI`
+- **Supported account types** — select **Accounts in any organizational directory (Any Microsoft Entra ID tenant – Multitenant)**. This is recommended so you can sign in from any org. If you only need access within a single tenant, choose *Single tenant* instead.
+- **Redirect URI** — you can leave this blank (the device code flow does not use a redirect)
+
+Click **Register**.
+
+#### 3. Copy the Application (client) ID
+
+After registration you land on the app's **Overview** page. Copy the **Application (client) ID** (a UUID) — you will need it for the config file.
+
+#### 4. API permissions
+
+Go to **API permissions → Add a permission → Microsoft Graph → Delegated permissions** and add each of the following:
+
+| Permission | Purpose |
+|---|---|
+| `User.Read` | Read your profile |
+| `Team.ReadBasic.All` | List joined teams |
+| `Channel.ReadBasic.All` | List channels in those teams |
+| `ChannelMessage.Read.All` | Read channel messages |
+| `ChannelMessage.Send` | Send channel messages |
+| `Chat.ReadWrite` | List and manage chats |
+| `ChatMessage.Read` | Read chat messages |
+| `ChatMessage.Send` | Send chat messages |
+
+After adding them all, click **Grant admin consent** if you are a tenant admin — otherwise ask your admin to consent, or users will be prompted individually on first sign-in.
+
+#### 5. Enable public client flows
+
+Go to **Authentication → Advanced settings** and set **Allow public client flows** to **Yes**, then click **Save**. This is required for the device code flow.
+
+#### 6. No client secret needed
+
+Lag uses the OAuth2 **device code flow**, which is designed for devices without a browser or with limited input. You do **not** need to create a client secret or certificate.
+
+#### 7. Add to config
+
+Create or edit `~/.config/lag/config.toml` and set your client ID:
+
+```toml
+client_id = "your-application-client-id"
+```
+
+Replace the value with the UUID you copied in step 3.
+
+On first launch, Lag will display a code and a URL. Open the URL in any browser (even on another device), enter the code, and sign in with your work/school account. The token is cached at `~/.cache/lag/token.json` and will be refreshed automatically on subsequent runs.
 
 ## Configuration
 
@@ -143,7 +188,7 @@ lag-tui --config /path/to/config.toml
 
 ## How it works
 
-Lag uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 authorization code flow with PKCE via Microsoft Entra ID, which opens your browser for a standard login experience.
+Lag uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 device code flow via Microsoft Entra ID — Lag displays a code that you enter at `https://microsoft.com/devicelogin` to sign in.
 
 For real-time notifications, Lag starts a local HTTP server and uses [cloudflared](https://github.com/cloudflare/cloudflared) to expose it via a temporary public URL. Microsoft Graph sends webhook notifications to this URL when new messages arrive. Subscriptions are automatically renewed and cleaned up on exit.
 
