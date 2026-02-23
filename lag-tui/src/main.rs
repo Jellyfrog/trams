@@ -1,0 +1,399 @@
+mod app;
+mod config;
+mod event;
+mod keybindings;
+mod ui;
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::Parser;
+use crossterm::event::KeyEventKind;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use crossterm::ExecutableCommand;
+use lag_api::models::ChangeNotification;
+use lag_api::{
+    AuthManager, CloudflareTunnel, GraphClient, SubscriptionManager, SubscriptionTarget,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use tokio::sync::broadcast;
+use tracing::{error, info};
+
+use crate::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
+use crate::config::Config;
+use crate::event::{Event, EventHandler};
+use crate::keybindings::{resolve, Action};
+
+#[derive(Parser)]
+#[command(name = "lag", about = "Terminal UI for Microsoft Teams")]
+struct Cli {
+    /// Path to config file.
+    #[arg(short, long)]
+    config: Option<String>,
+
+    /// Log level (trace, debug, info, warn, error).
+    #[arg(long, default_value = "warn")]
+    log_level: String,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(&cli.log_level)
+        .with_writer(io::stderr)
+        .init();
+
+    let config = if let Some(path) = &cli.config {
+        let content = std::fs::read_to_string(path)?;
+        toml::from_str(&content)?
+    } else {
+        Config::load()
+    };
+
+    // Authenticate.
+    let auth = Arc::new(AuthManager::new(&config.client_id));
+    let cached = auth.load_cached_token().await?;
+
+    if !cached {
+        let device_code = auth.start_device_code_flow().await?;
+        eprintln!("\n{}", device_code.message);
+        eprintln!("Waiting for authentication...\n");
+        auth.poll_for_token(&device_code).await?;
+    }
+
+    let client = Arc::new(GraphClient::new(auth));
+
+    // Start webhook infrastructure.
+    let webhook_port = config.webhook_port;
+    let tunnel = if config.enable_tunnel {
+        Some(CloudflareTunnel::start(webhook_port).await?)
+    } else {
+        None
+    };
+
+    let notification_url = tunnel
+        .as_ref()
+        .map(|t| t.webhook_url())
+        .unwrap_or_else(|| format!("http://localhost:{webhook_port}/webhook"));
+
+    let (sub_manager, event_rx) = SubscriptionManager::new(notification_url);
+    let sub_manager = Arc::new(sub_manager);
+
+    lag_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
+
+    // Initialize terminal.
+    enable_raw_mode()?;
+    io::stdout().execute(EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut app = App::new();
+    app.graph_client = Some(client.clone());
+    app.connected = true;
+
+    // Load initial data.
+    if let Err(e) = load_initial_data(&mut app, &client).await {
+        app.status_message = Some(format!("Failed to load data: {e}"));
+        error!("Failed to load initial data: {e}");
+    }
+
+    // Spawn background tasks.
+    let sub_manager_bg = sub_manager.clone();
+    let client_bg = client.clone();
+    tokio::spawn(async move {
+        subscription_renewal_loop(sub_manager_bg, client_bg).await;
+    });
+
+    // Spawn notification handler.
+    let (notify_tx, mut notify_rx) = tokio::sync::mpsc::channel::<ChangeNotification>(64);
+    spawn_notification_forwarder(event_rx, notify_tx);
+
+    // Main event loop.
+    let event_handler = EventHandler::new(Duration::from_millis(100));
+
+    while app.running {
+        terminal.draw(|frame| ui::render(frame, &app))?;
+
+        // Check for webhook notifications (non-blocking).
+        while let Ok(notification) = notify_rx.try_recv() {
+            handle_webhook_notification(&mut app, &client, &notification).await;
+        }
+
+        match event_handler.next()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let action = resolve(key, &app.mode, &app.input_mode);
+                handle_action(&mut app, &client, &sub_manager, action).await;
+            }
+            Event::Resize(_, _) => {} // ratatui handles resize
+            _ => {}
+        }
+    }
+
+    // Cleanup.
+    info!("Shutting down...");
+    sub_manager.unsubscribe_all(&client).await;
+
+    disable_raw_mode()?;
+    io::stdout().execute(LeaveAlternateScreen)?;
+
+    Ok(())
+}
+
+async fn load_initial_data(app: &mut App, client: &GraphClient) -> lag_api::Result<()> {
+    let user = client.me().await?;
+    app.user = Some(user);
+
+    let teams = client.list_joined_teams().await?;
+    for team in teams {
+        let channels = client.list_channels(&team.id).await.unwrap_or_default();
+        app.teams.push(TeamNode {
+            team,
+            channels,
+            collapsed: false,
+        });
+    }
+
+    let chats = client.list_chats().await.unwrap_or_default();
+    app.chats = chats;
+
+    app.rebuild_sidebar();
+    Ok(())
+}
+
+async fn handle_action(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &SubscriptionManager,
+    action: Action,
+) {
+    match action {
+        Action::Quit => app.running = false,
+        Action::ToggleFocus => {
+            app.focus = match app.focus {
+                Focus::Sidebar => Focus::Messages,
+                Focus::Messages => Focus::Sidebar,
+            };
+        }
+        Action::Up => match app.focus {
+            Focus::Sidebar => app.sidebar_up(),
+            Focus::Messages => {
+                if let Some(sel) = app.selected_message.as_mut() {
+                    if *sel > 0 {
+                        *sel -= 1;
+                    }
+                }
+            }
+        },
+        Action::Down => match app.focus {
+            Focus::Sidebar => app.sidebar_down(),
+            Focus::Messages => {
+                if let Some(sel) = app.selected_message.as_mut() {
+                    if *sel + 1 < app.messages.len() {
+                        *sel += 1;
+                    }
+                }
+            }
+        },
+        Action::Select => {
+            if app.focus == Focus::Sidebar {
+                if let Some(conversation) = app.select_sidebar_item() {
+                    switch_conversation(app, client, sub_manager, conversation).await;
+                }
+            }
+        }
+        Action::Back => match app.mode {
+            AppMode::Input => app.mode = AppMode::Normal,
+            AppMode::ChannelSwitcher => app.mode = AppMode::Normal,
+            AppMode::MessageSelect => {
+                app.mode = AppMode::Normal;
+                app.selected_message = None;
+            }
+            AppMode::Normal => {}
+        },
+        Action::SendMessage => {
+            if app.mode == AppMode::Normal {
+                app.mode = AppMode::Input;
+                return;
+            }
+            if app.mode == AppMode::Input {
+                let text = app.take_input();
+                if !text.is_empty() {
+                    if let Err(e) = send_message(app, client, &text).await {
+                        app.status_message = Some(format!("Send failed: {e}"));
+                    }
+                }
+                app.mode = AppMode::Normal;
+            }
+        }
+        Action::ToggleCollapse => app.toggle_collapse(),
+        Action::NextChannel => {
+            app.sidebar_down();
+            if let Some(conversation) = app.select_sidebar_item() {
+                switch_conversation(app, client, sub_manager, conversation).await;
+            }
+        }
+        Action::PrevChannel => {
+            app.sidebar_up();
+            if let Some(conversation) = app.select_sidebar_item() {
+                switch_conversation(app, client, sub_manager, conversation).await;
+            }
+        }
+        Action::MessageSelectMode => {
+            if !app.messages.is_empty() {
+                app.mode = AppMode::MessageSelect;
+                app.selected_message = Some(app.messages.len().saturating_sub(1));
+            }
+        }
+        Action::InsertChar(c) => app.input_insert(c),
+        Action::Backspace => app.input_backspace(),
+        Action::Delete => app.input_delete(),
+        Action::CursorLeft => app.input_left(),
+        Action::CursorRight => app.input_right(),
+        Action::Home => app.input_cursor = 0,
+        Action::End => app.input_cursor = app.input_buffer.len(),
+        Action::ToggleMultiLine => {
+            app.input_mode = match app.input_mode {
+                app::InputMode::SingleLine => app::InputMode::MultiLine,
+                app::InputMode::MultiLine => app::InputMode::SingleLine,
+            };
+        }
+        Action::PageUp => {
+            app.message_scroll = app.message_scroll.saturating_add(10);
+        }
+        Action::PageDown => {
+            app.message_scroll = app.message_scroll.saturating_sub(10);
+        }
+        Action::ChannelSwitcher | Action::NextUnread | Action::Reply | Action::None => {}
+    }
+}
+
+async fn switch_conversation(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &SubscriptionManager,
+    conversation: ActiveConversation,
+) {
+    app.active = conversation;
+    app.messages.clear();
+    app.message_scroll = 0;
+    app.selected_message = None;
+
+    match &app.active {
+        ActiveConversation::Channel {
+            team_id,
+            channel_id,
+        } => {
+            match client.list_channel_messages(team_id, channel_id).await {
+                Ok(msgs) => app.messages = msgs,
+                Err(e) => {
+                    app.status_message = Some(format!("Failed to load messages: {e}"));
+                }
+            }
+
+            let target = SubscriptionTarget::ChannelMessages {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            };
+            if let Err(e) = sub_manager.subscribe(client, target).await {
+                info!("Failed to subscribe to channel: {e}");
+            }
+        }
+        ActiveConversation::Chat { chat_id } => {
+            match client.list_chat_messages(chat_id).await {
+                Ok(msgs) => app.messages = msgs,
+                Err(e) => {
+                    app.status_message = Some(format!("Failed to load messages: {e}"));
+                }
+            }
+
+            let target = SubscriptionTarget::ChatMessages {
+                chat_id: chat_id.clone(),
+            };
+            if let Err(e) = sub_manager.subscribe(client, target).await {
+                info!("Failed to subscribe to chat: {e}");
+            }
+        }
+        ActiveConversation::None => {}
+    }
+}
+
+async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {
+    match &app.active {
+        ActiveConversation::Channel {
+            team_id,
+            channel_id,
+        } => {
+            client
+                .send_channel_message(team_id, channel_id, content)
+                .await?;
+        }
+        ActiveConversation::Chat { chat_id } => {
+            client.send_chat_message(chat_id, content).await?;
+        }
+        ActiveConversation::None => {}
+    }
+    Ok(())
+}
+
+async fn handle_webhook_notification(
+    app: &mut App,
+    client: &GraphClient,
+    _notification: &ChangeNotification,
+) {
+    // Reload messages for the active conversation.
+    match &app.active {
+        ActiveConversation::Channel {
+            team_id,
+            channel_id,
+        } => {
+            if let Ok(msgs) = client.list_channel_messages(team_id, channel_id).await {
+                app.messages = msgs;
+            }
+        }
+        ActiveConversation::Chat { chat_id } => {
+            if let Ok(msgs) = client.list_chat_messages(chat_id).await {
+                app.messages = msgs;
+            }
+        }
+        ActiveConversation::None => {}
+    }
+}
+
+fn spawn_notification_forwarder(
+    mut rx: broadcast::Receiver<ChangeNotification>,
+    tx: tokio::sync::mpsc::Sender<ChangeNotification>,
+) {
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(notification) => {
+                    let _ = tx.send(notification).await;
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    info!("Notification forwarder lagged by {n} messages");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+async fn subscription_renewal_loop(
+    sub_manager: Arc<SubscriptionManager>,
+    client: Arc<GraphClient>,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(150 * 60)); // Renew every 2.5 hours (subs expire at 3h)
+    interval.tick().await; // Skip immediate tick
+    loop {
+        interval.tick().await;
+        if let Err(e) = sub_manager.renew_all(&client).await {
+            error!("Subscription renewal failed: {e}");
+        }
+    }
+}

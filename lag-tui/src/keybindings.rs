@@ -1,0 +1,139 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::{AppMode, InputMode};
+
+/// Actions that can be triggered by key bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Quit,
+    /// Move selection up in sidebar or messages.
+    Up,
+    /// Move selection down in sidebar or messages.
+    Down,
+    /// Select / enter the current item.
+    Select,
+    /// Go back / cancel.
+    Back,
+    /// Switch focus between sidebar and messages.
+    ToggleFocus,
+    /// Next channel/chat (Ctrl-n).
+    NextChannel,
+    /// Previous channel/chat (Ctrl-p).
+    PrevChannel,
+    /// Jump to next unread (Alt-a).
+    NextUnread,
+    /// Open channel switcher (Ctrl-g).
+    ChannelSwitcher,
+    /// Enter message select mode (Ctrl-s).
+    MessageSelectMode,
+    /// Send the current input message.
+    SendMessage,
+    /// Toggle multi-line input (Alt-e).
+    ToggleMultiLine,
+    /// Insert a character into the input buffer.
+    InsertChar(char),
+    /// Delete character before cursor.
+    Backspace,
+    /// Delete character at cursor.
+    Delete,
+    /// Move cursor left.
+    CursorLeft,
+    /// Move cursor right.
+    CursorRight,
+    /// Move cursor to start of line.
+    Home,
+    /// Move cursor to end of line.
+    End,
+    /// Collapse/expand a team in the sidebar.
+    ToggleCollapse,
+    /// Reply to selected message.
+    Reply,
+    /// Page up in message view.
+    PageUp,
+    /// Page down in message view.
+    PageDown,
+    /// No action for this key.
+    None,
+}
+
+/// Resolve a key event to an action based on current app mode.
+pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action {
+    // Global bindings.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
+        return Action::Quit;
+    }
+
+    match mode {
+        AppMode::Normal => resolve_normal(key),
+        AppMode::Input => resolve_input(key, input_mode),
+        AppMode::ChannelSwitcher => resolve_switcher(key),
+        AppMode::MessageSelect => resolve_message_select(key),
+    }
+}
+
+fn resolve_normal(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Tab) => Action::ToggleFocus,
+        (KeyModifiers::CONTROL, KeyCode::Char('n')) => Action::NextChannel,
+        (KeyModifiers::CONTROL, KeyCode::Char('p')) => Action::PrevChannel,
+        (KeyModifiers::ALT, KeyCode::Char('a')) => Action::NextUnread,
+        (KeyModifiers::CONTROL, KeyCode::Char('g')) => Action::ChannelSwitcher,
+        (KeyModifiers::CONTROL, KeyCode::Char('s')) => Action::MessageSelectMode,
+        (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
+        (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
+        (KeyModifiers::NONE, KeyCode::Enter) => Action::Select,
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Char('i')) => Action::SendMessage, // enters input mode
+        (KeyModifiers::NONE, KeyCode::Left) => Action::ToggleCollapse,
+        (KeyModifiers::NONE, KeyCode::Right) => Action::Select,
+        (KeyModifiers::NONE, KeyCode::PageUp) => Action::PageUp,
+        (KeyModifiers::NONE, KeyCode::PageDown) => Action::PageDown,
+        _ => Action::None,
+    }
+}
+
+fn resolve_input(key: KeyEvent, _input_mode: &InputMode) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Enter) => Action::SendMessage,
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::ALT, KeyCode::Char('e')) => Action::ToggleMultiLine,
+        (KeyModifiers::NONE, KeyCode::Backspace) => Action::Backspace,
+        (KeyModifiers::NONE, KeyCode::Delete) => Action::Delete,
+        (KeyModifiers::NONE, KeyCode::Left) => Action::CursorLeft,
+        (KeyModifiers::NONE, KeyCode::Right) => Action::CursorRight,
+        (KeyModifiers::NONE, KeyCode::Home) | (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
+            Action::Home
+        }
+        (KeyModifiers::NONE, KeyCode::End) | (KeyModifiers::CONTROL, KeyCode::Char('e')) => {
+            Action::End
+        }
+        (KeyModifiers::NONE, KeyCode::Char(c)) => Action::InsertChar(c),
+        (KeyModifiers::SHIFT, KeyCode::Char(c)) => Action::InsertChar(c),
+        _ => Action::None,
+    }
+}
+
+fn resolve_switcher(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Enter) => Action::Select,
+        (KeyModifiers::NONE, KeyCode::Up) => Action::Up,
+        (KeyModifiers::NONE, KeyCode::Down) => Action::Down,
+        (KeyModifiers::NONE, KeyCode::Backspace) => Action::Backspace,
+        (KeyModifiers::NONE, KeyCode::Char(c)) => Action::InsertChar(c),
+        _ => Action::None,
+    }
+}
+
+fn resolve_message_select(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Esc | KeyCode::Char('q')) => Action::Back,
+        (KeyModifiers::CONTROL, KeyCode::Char('c')) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
+        (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
+        (KeyModifiers::NONE, KeyCode::Char('r')) => Action::Reply,
+        (KeyModifiers::NONE, KeyCode::PageUp) => Action::PageUp,
+        (KeyModifiers::NONE, KeyCode::PageDown) => Action::PageDown,
+        _ => Action::None,
+    }
+}
