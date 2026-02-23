@@ -1,0 +1,534 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use lag_api::models::{Channel, Chat, Message, Team, User};
+use lag_api::GraphClient;
+use ratatui::layout::Rect;
+
+/// Which panel has focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Focus {
+    Sidebar,
+    Messages,
+}
+
+/// Current app mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum AppMode {
+    Normal,
+    Input,
+    ChannelSwitcher,
+    MessageSelect,
+    ReactionPicker,
+    Help,
+}
+
+/// Context for replying to a thread.
+pub struct ReplyContext {
+    pub team_id: String,
+    pub channel_id: String,
+    pub message_id: String,
+}
+
+/// Available reaction types (display emoji, API type name).
+pub const REACTION_TYPES: [(&str, &str); 6] = [
+    ("\u{1f44d}", "like"),
+    ("\u{2764}\u{fe0f}", "heart"),
+    ("\u{1f602}", "laugh"),
+    ("\u{1f62e}", "surprised"),
+    ("\u{1f622}", "sad"),
+    ("\u{1f621}", "angry"),
+];
+
+/// Sub-mode for input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputMode {
+    SingleLine,
+    MultiLine,
+}
+
+/// What is currently selected in the sidebar.
+#[derive(Debug, Clone)]
+pub enum ActiveConversation {
+    Channel { team_id: String, channel_id: String },
+    Chat { chat_id: String },
+    None,
+}
+
+/// A team with its channels in the sidebar tree.
+#[derive(Debug, Clone)]
+pub struct TeamNode {
+    pub team: Team,
+    pub channels: Vec<Channel>,
+    pub collapsed: bool,
+}
+
+/// Application state.
+pub struct App {
+    pub running: bool,
+    pub mode: AppMode,
+    pub focus: Focus,
+    pub input_mode: InputMode,
+
+    // Data.
+    pub user: Option<User>,
+    pub teams: Vec<TeamNode>,
+    pub chats: Vec<Chat>,
+    pub messages: Vec<Message>,
+    pub active: ActiveConversation,
+
+    // Sidebar state.
+    pub sidebar_index: usize,
+    pub sidebar_items: Vec<SidebarItem>,
+
+    // Message view state.
+    pub message_scroll: usize,
+    pub selected_message: Option<usize>,
+
+    // Input state.
+    pub input_buffer: String,
+    pub input_cursor: usize,
+
+    // Channel switcher state.
+    pub switcher_query: String,
+    pub switcher_index: usize,
+    pub switcher_results: Vec<SidebarItem>,
+
+    // Status.
+    pub status_message: Option<String>,
+    pub loading: bool,
+    pub connected: bool,
+
+    // Reply context.
+    pub reply_context: Option<ReplyContext>,
+
+    // Collapsible threads.
+    pub collapsed_threads: HashSet<String>,
+
+    // Reaction picker state.
+    pub reaction_target: Option<usize>,
+    pub reaction_index: usize,
+
+    // Unread tracking.
+    pub unread: HashSet<String>,
+
+    // Stats.
+    pub last_event_time: Option<DateTime<Utc>>,
+    pub event_count: usize,
+    pub total_messages_sent: usize,
+
+    // Help mode: remember previous mode to restore on close.
+    pub previous_mode: Option<AppMode>,
+
+    // Layout areas for mouse hit-testing.
+    pub area_sidebar: Rect,
+    pub area_messages: Rect,
+    pub area_input: Rect,
+
+    // API client (set after auth).
+    pub graph_client: Option<Arc<GraphClient>>,
+}
+
+/// Items that appear in the sidebar.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum SidebarItem {
+    TeamHeader {
+        index: usize,
+        name: String,
+    },
+    Channel {
+        team_index: usize,
+        channel_index: usize,
+        team_id: String,
+        channel_id: String,
+        name: String,
+    },
+    ChatSection,
+    Chat {
+        chat_index: usize,
+        chat_id: String,
+        name: String,
+    },
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self {
+            running: true,
+            mode: AppMode::Normal,
+            focus: Focus::Sidebar,
+            input_mode: InputMode::SingleLine,
+            user: None,
+            teams: Vec::new(),
+            chats: Vec::new(),
+            messages: Vec::new(),
+            active: ActiveConversation::None,
+            sidebar_index: 0,
+            sidebar_items: Vec::new(),
+            message_scroll: 0,
+            selected_message: None,
+            input_buffer: String::new(),
+            input_cursor: 0,
+            switcher_query: String::new(),
+            switcher_index: 0,
+            switcher_results: Vec::new(),
+            status_message: None,
+            loading: false,
+            connected: false,
+            reply_context: None,
+            collapsed_threads: HashSet::new(),
+            reaction_target: None,
+            reaction_index: 0,
+            unread: HashSet::new(),
+            last_event_time: None,
+            event_count: 0,
+            total_messages_sent: 0,
+            previous_mode: None,
+            area_sidebar: Rect::default(),
+            area_messages: Rect::default(),
+            area_input: Rect::default(),
+            graph_client: None,
+        }
+    }
+
+    /// Rebuild the flat list of sidebar items from teams/chats data.
+    pub fn rebuild_sidebar(&mut self) {
+        self.sidebar_items.clear();
+
+        for (ti, team_node) in self.teams.iter().enumerate() {
+            let name = team_node
+                .team
+                .display_name
+                .clone()
+                .unwrap_or_else(|| "Unknown Team".into());
+
+            self.sidebar_items
+                .push(SidebarItem::TeamHeader { index: ti, name });
+
+            if !team_node.collapsed {
+                for (ci, channel) in team_node.channels.iter().enumerate() {
+                    let ch_name = channel
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| "unknown".into());
+
+                    self.sidebar_items.push(SidebarItem::Channel {
+                        team_index: ti,
+                        channel_index: ci,
+                        team_id: team_node.team.id.clone(),
+                        channel_id: channel.id.clone(),
+                        name: ch_name,
+                    });
+                }
+            }
+        }
+
+        if !self.chats.is_empty() {
+            self.sidebar_items.push(SidebarItem::ChatSection);
+
+            for (ci, chat) in self.chats.iter().enumerate() {
+                let name = chat
+                    .topic
+                    .clone()
+                    .or_else(|| {
+                        // Use member names for unnamed chats.
+                        let names: Vec<_> = chat
+                            .members
+                            .iter()
+                            .filter_map(|m| m.display_name.clone())
+                            .collect();
+                        if names.is_empty() {
+                            None
+                        } else {
+                            Some(names.join(", "))
+                        }
+                    })
+                    .unwrap_or_else(|| format!("Chat {}", ci + 1));
+
+                self.sidebar_items.push(SidebarItem::Chat {
+                    chat_index: ci,
+                    chat_id: chat.id.clone(),
+                    name,
+                });
+            }
+        }
+    }
+
+    /// Move sidebar selection up.
+    pub fn sidebar_up(&mut self) {
+        if self.sidebar_index > 0 {
+            self.sidebar_index -= 1;
+        }
+    }
+
+    /// Move sidebar selection down.
+    pub fn sidebar_down(&mut self) {
+        if self.sidebar_index + 1 < self.sidebar_items.len() {
+            self.sidebar_index += 1;
+        }
+    }
+
+    /// Toggle team collapse in sidebar.
+    pub fn toggle_collapse(&mut self) {
+        if let Some(SidebarItem::TeamHeader { index, .. }) =
+            self.sidebar_items.get(self.sidebar_index)
+        {
+            let idx = *index;
+            self.teams[idx].collapsed = !self.teams[idx].collapsed;
+            self.rebuild_sidebar();
+        }
+    }
+
+    /// Select the current sidebar item.
+    pub fn select_sidebar_item(&mut self) -> Option<ActiveConversation> {
+        match self.sidebar_items.get(self.sidebar_index)? {
+            SidebarItem::TeamHeader { index, .. } => {
+                let idx = *index;
+                self.teams[idx].collapsed = !self.teams[idx].collapsed;
+                self.rebuild_sidebar();
+                None
+            }
+            SidebarItem::Channel {
+                team_id,
+                channel_id,
+                ..
+            } => Some(ActiveConversation::Channel {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            }),
+            SidebarItem::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
+                chat_id: chat_id.clone(),
+            }),
+            SidebarItem::ChatSection => None,
+        }
+    }
+
+    /// Insert a character at the cursor position.
+    pub fn input_insert(&mut self, c: char) {
+        self.input_buffer.insert(self.input_cursor, c);
+        self.input_cursor += c.len_utf8();
+    }
+
+    /// Delete character before cursor.
+    pub fn input_backspace(&mut self) {
+        if self.input_cursor > 0 {
+            let prev = self.input_buffer[..self.input_cursor]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.input_buffer.drain(prev..self.input_cursor);
+            self.input_cursor = prev;
+        }
+    }
+
+    /// Delete character at cursor.
+    pub fn input_delete(&mut self) {
+        if self.input_cursor < self.input_buffer.len() {
+            let next = self.input_buffer[self.input_cursor..]
+                .char_indices()
+                .nth(1)
+                .map(|(i, _)| self.input_cursor + i)
+                .unwrap_or(self.input_buffer.len());
+            self.input_buffer.drain(self.input_cursor..next);
+        }
+    }
+
+    /// Move cursor left.
+    pub fn input_left(&mut self) {
+        if self.input_cursor > 0 {
+            self.input_cursor = self.input_buffer[..self.input_cursor]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+        }
+    }
+
+    /// Move cursor right.
+    pub fn input_right(&mut self) {
+        if self.input_cursor < self.input_buffer.len() {
+            self.input_cursor = self.input_buffer[self.input_cursor..]
+                .char_indices()
+                .nth(1)
+                .map(|(i, _)| self.input_cursor + i)
+                .unwrap_or(self.input_buffer.len());
+        }
+    }
+
+    /// Take the current input buffer content and reset.
+    pub fn take_input(&mut self) -> String {
+        let text = self.input_buffer.clone();
+        self.input_buffer.clear();
+        self.input_cursor = 0;
+        text
+    }
+
+    /// Get the name of the current active conversation.
+    pub fn active_name(&self) -> String {
+        match &self.active {
+            ActiveConversation::Channel {
+                team_id,
+                channel_id,
+            } => {
+                for team_node in &self.teams {
+                    if team_node.team.id == *team_id {
+                        for ch in &team_node.channels {
+                            if ch.id == *channel_id {
+                                return format!(
+                                    "#{} - {}",
+                                    ch.display_name.as_deref().unwrap_or("unknown"),
+                                    team_node.team.display_name.as_deref().unwrap_or("unknown")
+                                );
+                            }
+                        }
+                    }
+                }
+                "Unknown Channel".into()
+            }
+            ActiveConversation::Chat { chat_id } => {
+                for chat in &self.chats {
+                    if chat.id == *chat_id {
+                        return chat.topic.clone().unwrap_or_else(|| "Direct Chat".into());
+                    }
+                }
+                "Unknown Chat".into()
+            }
+            ActiveConversation::None => "No conversation selected".into(),
+        }
+    }
+
+    /// Resolve the parent message ID for a given message index.
+    /// If the message is a reply, returns its reply_to_id; otherwise returns its own id.
+    pub fn resolve_parent_message_id(&self, index: usize) -> Option<String> {
+        let msg = self.messages.get(index)?;
+        Some(
+            msg.reply_to_id
+                .clone()
+                .unwrap_or_else(|| msg.id.clone()),
+        )
+    }
+
+    /// Toggle thread collapse for the message at the given index.
+    pub fn toggle_thread_collapse(&mut self, msg_index: usize) {
+        if let Some(parent_id) = self.resolve_parent_message_id(msg_index) {
+            if !self.collapsed_threads.remove(&parent_id) {
+                self.collapsed_threads.insert(parent_id);
+            }
+        }
+    }
+
+    /// Returns visible messages after applying thread collapse.
+    /// Each item is (original_index, &Message, hidden_reply_count).
+    pub fn visible_messages(&self) -> Vec<(usize, &Message, Option<usize>)> {
+        let mut result = Vec::new();
+        let mut i = 0;
+        while i < self.messages.len() {
+            let msg = &self.messages[i];
+
+            if msg.reply_to_id.is_none() {
+                // Top-level message — check if its thread is collapsed.
+                let parent_id = &msg.id;
+                if self.collapsed_threads.contains(parent_id) {
+                    result.push((i, msg, None)); // parent message
+
+                    // Collect all replies to this parent.
+                    let mut reply_count = 0;
+                    let mut first_reply_idx = None;
+                    let mut j = i + 1;
+                    while j < self.messages.len() {
+                        if self.messages[j].reply_to_id.as_deref() == Some(parent_id) {
+                            if first_reply_idx.is_none() {
+                                first_reply_idx = Some(j);
+                            }
+                            reply_count += 1;
+                        } else if self.messages[j].reply_to_id.is_none() {
+                            break;
+                        }
+                        j += 1;
+                    }
+
+                    if let Some(first_idx) = first_reply_idx {
+                        let hidden = if reply_count > 1 { reply_count - 1 } else { 0 };
+                        result.push((
+                            first_idx,
+                            &self.messages[first_idx],
+                            if hidden > 0 { Some(hidden) } else { None },
+                        ));
+                    }
+
+                    i = j;
+                    continue;
+                }
+            }
+
+            result.push((i, msg, None));
+            i += 1;
+        }
+        result
+    }
+
+    /// Mark a conversation as unread.
+    pub fn mark_unread(&mut self, id: &str) {
+        self.unread.insert(id.to_string());
+    }
+
+    /// Clear unread status for a conversation.
+    pub fn clear_unread(&mut self, id: &str) {
+        self.unread.remove(id);
+    }
+
+    /// Check if a conversation is unread.
+    pub fn is_unread(&self, id: &str) -> bool {
+        self.unread.contains(id)
+    }
+
+    /// Filter sidebar items by the current switcher query.
+    pub fn update_switcher_results(&mut self) {
+        let query = self.switcher_query.to_lowercase();
+        self.switcher_results = self
+            .sidebar_items
+            .iter()
+            .filter(|item| match item {
+                SidebarItem::Channel { name, .. } | SidebarItem::Chat { name, .. } => {
+                    query.is_empty() || name.to_lowercase().contains(&query)
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+
+        if self.switcher_results.is_empty() {
+            self.switcher_index = 0;
+        } else {
+            self.switcher_index = self.switcher_index.min(self.switcher_results.len() - 1);
+        }
+    }
+
+    /// Reset the switcher state and populate with all channels/chats.
+    pub fn reset_switcher(&mut self) {
+        self.switcher_query.clear();
+        self.switcher_index = 0;
+    }
+
+    /// Return the conversation for the currently selected switcher result.
+    pub fn select_switcher_item(&self) -> Option<ActiveConversation> {
+        match self.switcher_results.get(self.switcher_index)? {
+            SidebarItem::Channel {
+                team_id,
+                channel_id,
+                ..
+            } => Some(ActiveConversation::Channel {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            }),
+            SidebarItem::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
+                chat_id: chat_id.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
