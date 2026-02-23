@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Config {
     /// Azure AD application (client) ID.
-    /// Defaults to the built-in multi-tenant app. Override only if you
-    /// registered your own app.
+    /// Must be set — register your own app in the Azure portal.
     pub client_id: String,
+    /// Azure AD tenant ID.
+    /// Defaults to "common" which works for any account type.
+    pub tenant_id: String,
     /// Local port for the webhook receiver.
     pub webhook_port: u16,
     /// Whether to enable the cloudflare tunnel for webhooks.
@@ -22,7 +24,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            client_id: lag_api::DEFAULT_CLIENT_ID.into(),
+            client_id: String::new(),
+            tenant_id: "common".into(),
             webhook_port: 43891,
             enable_tunnel: true,
             log_level: "info".into(),

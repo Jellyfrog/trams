@@ -256,23 +256,6 @@ fn deserialize_change_notification() {
 }
 
 #[test]
-fn deserialize_device_code_response() {
-    let json = r#"{
-        "device_code": "device-code-123",
-        "user_code": "ABCD-1234",
-        "verification_uri": "https://microsoft.com/devicelogin",
-        "expires_in": 900,
-        "interval": 5,
-        "message": "To sign in, visit https://microsoft.com/devicelogin and enter code ABCD-1234"
-    }"#;
-
-    let resp: DeviceCodeResponse = serde_json::from_str(json).unwrap();
-    assert_eq!(resp.user_code, "ABCD-1234");
-    assert_eq!(resp.interval, 5);
-    assert!(resp.message.contains("ABCD-1234"));
-}
-
-#[test]
 fn deserialize_chat_member() {
     let json = r#"{
         "id": "member-1",

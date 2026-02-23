@@ -9,7 +9,7 @@ pub mod teams;
 pub mod tunnel;
 pub mod webhook;
 
-pub use auth::{AuthManager, DEFAULT_CLIENT_ID};
+pub use auth::AuthManager;
 pub use client::GraphClient;
 pub use error::{LagError, Result};
 pub use subscriptions::{SubscriptionManager, SubscriptionTarget};

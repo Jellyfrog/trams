@@ -8,7 +8,7 @@ Lag connects to Microsoft Teams via the Graph API using your work or school (Mic
 
 ## Features
 
-- **Zero-config authentication** — ships a default Azure AD app registration; just run and sign in with the device code flow
+- **Browser-based authentication** — sign in via your browser using your own Azure AD app registration
 - **Teams & channels** — browse all your joined teams and their channels
 - **1:1 and group chats** — view and participate in personal chats
 - **Send messages** — compose and send messages to channels and chats
@@ -54,23 +54,28 @@ lag-tui --config /path/to/config.toml --log-level debug
 
 ### First run
 
-On first launch, Lag will print a URL and a code to your terminal:
+Before launching, you need to register an app in the [Azure portal](https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) and add the client ID to your config:
 
-```
-To sign in, use a web browser to open https://microsoft.com/devicelogin
-and enter the code XXXXXXXXX
-```
+1. Register a new app (any name, single-tenant or multi-tenant)
+2. Under **Authentication**, add a **Mobile and desktop** platform with redirect URI `http://localhost`
+3. No client secret is needed (PKCE is used instead)
+4. Under **API permissions**, add the Microsoft Graph delegated permissions listed below
+5. Add `client_id = "your-app-id"` to `~/.config/lag/config.toml`
 
-Open that URL in a browser, enter the code, and sign in with your work/school account. The token is cached at `~/.cache/lag/token.json` and will be refreshed automatically on subsequent runs.
+Required delegated permissions: `User.Read`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`, `Chat.ReadWrite`, `ChatMessage.Read`, `ChatMessage.Send`.
+
+On first launch, Lag will open your browser to the Microsoft login page. Sign in with your work/school account and the browser will redirect back to a local callback. The token is cached at `~/.cache/lag/token.json` and will be refreshed automatically on subsequent runs.
 
 ## Configuration
 
-Lag looks for a config file at `~/.config/lag/config.toml`. All fields are optional:
+Lag looks for a config file at `~/.config/lag/config.toml`:
 
 ```toml
-# Azure AD application (client) ID.
-# Only override if you registered your own app.
-# client_id = "b4a8e779-14d1-4d2f-82eb-7c3fcd49b9f0"
+# Azure AD application (client) ID (required).
+client_id = "your-app-client-id"
+
+# Azure AD tenant ID. Defaults to "common" (any account type).
+# tenant_id = "common"
 
 # Local port for the webhook notification receiver.
 # webhook_port = 43891
@@ -138,7 +143,7 @@ lag-tui --config /path/to/config.toml
 
 ## How it works
 
-Lag uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 device code flow via Microsoft Entra ID (Azure AD), which works for any tenant without additional configuration.
+Lag uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 authorization code flow with PKCE via Microsoft Entra ID, which opens your browser for a standard login experience.
 
 For real-time notifications, Lag starts a local HTTP server and uses [cloudflared](https://github.com/cloudflare/cloudflared) to expose it via a temporary public URL. Microsoft Graph sends webhook notifications to this URL when new messages arrive. Subscriptions are automatically renewed and cleaned up on exit.
 

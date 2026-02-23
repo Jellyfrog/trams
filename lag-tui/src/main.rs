@@ -56,15 +56,25 @@ async fn main() -> anyhow::Result<()> {
         Config::load()
     };
 
+    // Validate config.
+    if config.client_id.is_empty() {
+        anyhow::bail!(
+            "client_id is required.\n\n\
+             Register an app in the Azure portal and add your client_id to:\n  \
+             {}\n\n\
+             Example:\n  \
+             client_id = \"your-app-client-id\"",
+            Config::config_path().display()
+        );
+    }
+
     // Authenticate.
-    let auth = Arc::new(AuthManager::new(&config.client_id));
+    let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
     let cached = auth.load_cached_token().await?;
 
     if !cached {
-        let device_code = auth.start_device_code_flow().await?;
-        eprintln!("\n{}", device_code.message);
-        eprintln!("Waiting for authentication...\n");
-        auth.poll_for_token(&device_code).await?;
+        eprintln!("Opening browser for authentication...");
+        auth.start_interactive_login().await?;
     }
 
     let client = Arc::new(GraphClient::new(auth));
