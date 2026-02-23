@@ -4,6 +4,8 @@ A terminal user interface (TUI) for Microsoft Teams, inspired by [Matterhorn](ht
 
 Lag connects to Microsoft Teams via the Graph API using your work or school (Microsoft Entra ID) account. It supports reading and sending messages in team channels and 1:1/group chats, with real-time notifications via webhooks.
 
+![Lag screenshot](assets/screenshot.svg)
+
 ## Features
 
 - **Zero-config authentication** — ships a default Azure AD app registration; just run and sign in with the device code flow
@@ -133,33 +135,6 @@ lag-tui --config /path/to/config.toml
 | `r` | Reply to selected message |
 | `Esc` / `q` | Return to normal mode |
 | `PageUp` / `PageDown` | Scroll messages |
-
-## Layout
-
-```
-┌──────────────────────────────────────────────┐
-│ Lag - user@contoso.com            Connected  │
-├──────────────┬───────────────────────────────┤
-│ Teams        │  #general - Engineering       │
-│  ▾ Eng Team  │                               │
-│    #general  │  [10:30] Alice                │
-│    #random   │  Hey everyone!                │
-│              │                               │
-│  CHATS       │  [10:32] Bob                  │
-│    Bob Smith │  Sounds good.                 │
-│              │                               │
-├──────────────┼───────────────────────────────┤
-│              │ > type a message...           │
-├──────────────┴───────────────────────────────┤
-│ NORMAL  Tab: switch focus | i: compose       │
-└──────────────────────────────────────────────┘
-```
-
-- **Header** — app name, logged-in user, connection status
-- **Sidebar** — teams with collapsible channel lists, chats below
-- **Messages** — conversation view with timestamps and sender names
-- **Input** — message composition area (visible in insert mode)
-- **Status bar** — current mode and available keybindings
 
 ## How it works
 
