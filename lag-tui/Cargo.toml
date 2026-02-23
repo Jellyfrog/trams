@@ -1,0 +1,23 @@
+[package]
+name = "lag-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Terminal user interface for Microsoft Teams"
+
+[dependencies]
+lag-api = { path = "../lag-api" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+ratatui = "0.29"
+crossterm = "0.28"
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+anyhow = "1"
+dirs = "6"

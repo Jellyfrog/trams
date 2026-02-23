@@ -1,0 +1,107 @@
+use std::sync::Arc;
+
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::Router;
+use serde::Deserialize;
+use tracing::{debug, error, info};
+
+use crate::models::ChangeNotificationCollection;
+use crate::subscriptions::SubscriptionManager;
+
+#[derive(Deserialize)]
+struct ValidationParams {
+    #[serde(rename = "validationToken")]
+    validation_token: Option<String>,
+}
+
+struct WebhookState {
+    subscription_manager: Arc<SubscriptionManager>,
+}
+
+/// Start the webhook HTTP server for receiving Graph API change notifications.
+///
+/// Returns the local address the server is listening on.
+pub async fn start_webhook_server(
+    port: u16,
+    subscription_manager: Arc<SubscriptionManager>,
+) -> crate::error::Result<std::net::SocketAddr> {
+    let state = Arc::new(WebhookState {
+        subscription_manager,
+    });
+
+    let app = Router::new()
+        .route("/webhook", post(handle_notification).get(handle_validation))
+        .route("/lifecycle", post(handle_lifecycle).get(handle_validation))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let addr = listener.local_addr()?;
+    info!("Webhook server listening on {addr}");
+
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            error!("Webhook server error: {e}");
+        }
+    });
+
+    Ok(addr)
+}
+
+async fn handle_validation(Query(params): Query<ValidationParams>) -> impl IntoResponse {
+    match params.validation_token {
+        Some(token) => {
+            debug!("Responding to subscription validation");
+            (StatusCode::OK, token).into_response()
+        }
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+async fn handle_notification(
+    State(state): State<Arc<WebhookState>>,
+    Query(params): Query<ValidationParams>,
+    body: String,
+) -> impl IntoResponse {
+    // Handle validation token if present (POST validation).
+    if let Some(token) = params.validation_token {
+        debug!("Responding to subscription validation (POST)");
+        return (StatusCode::OK, token).into_response();
+    }
+
+    let notifications: ChangeNotificationCollection = match serde_json::from_str(&body) {
+        Ok(n) => n,
+        Err(e) => {
+            debug!("Failed to parse notification body: {e}");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+
+    debug!("Received {} notifications", notifications.value.len());
+
+    for notification in notifications.value {
+        state.subscription_manager.handle_notification(notification);
+    }
+
+    StatusCode::ACCEPTED.into_response()
+}
+
+/// Handle lifecycle notifications (subscriptionRemoved, reauthorizationRequired, missed).
+async fn handle_lifecycle(
+    Query(params): Query<ValidationParams>,
+    body: String,
+) -> impl IntoResponse {
+    // Lifecycle endpoint also needs to handle validation.
+    if let Some(token) = params.validation_token {
+        debug!("Responding to lifecycle validation (POST)");
+        return (StatusCode::OK, token).into_response();
+    }
+
+    if !body.is_empty() {
+        info!("Lifecycle notification: {body}");
+    }
+
+    StatusCode::ACCEPTED.into_response()
+}
