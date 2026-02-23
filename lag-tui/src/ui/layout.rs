@@ -12,7 +12,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // Header
-            Constraint::Min(5),   // Body
+            Constraint::Min(5),    // Body
             Constraint::Length(3), // Input
             Constraint::Length(1), // Status bar
         ])

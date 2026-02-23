@@ -63,7 +63,9 @@ async fn webhook_server_starts_and_validates() {
     let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
     let manager = Arc::new(manager);
 
-    let addr = lag_api::webhook::start_webhook_server(0, manager).await.unwrap();
+    let addr = lag_api::webhook::start_webhook_server(0, manager)
+        .await
+        .unwrap();
 
     // Test validation endpoint.
     let client = reqwest::Client::new();
@@ -86,7 +88,9 @@ async fn webhook_server_accepts_notifications() {
     let manager = Arc::new(manager);
     let mut event_rx = manager.subscribe_events();
 
-    let addr = lag_api::webhook::start_webhook_server(0, manager).await.unwrap();
+    let addr = lag_api::webhook::start_webhook_server(0, manager)
+        .await
+        .unwrap();
 
     let notification_body = serde_json::json!({
         "value": [{

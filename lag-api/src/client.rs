@@ -53,12 +53,7 @@ impl GraphClient {
         let url = self.build_url(path);
         let token = self.auth.access_token().await?;
 
-        let resp = self
-            .http
-            .delete(&url)
-            .bearer_auth(&token)
-            .send()
-            .await?;
+        let resp = self.http.delete(&url).bearer_auth(&token).send().await?;
 
         if resp.status().is_success() || resp.status() == StatusCode::NO_CONTENT {
             Ok(())
@@ -131,7 +126,9 @@ impl GraphClient {
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(2u64.pow(retries + 1));
 
-                warn!("Rate limited, retrying after {retry_after}s (attempt {retries}/{MAX_RETRIES})");
+                warn!(
+                    "Rate limited, retrying after {retry_after}s (attempt {retries}/{MAX_RETRIES})"
+                );
                 tokio::time::sleep(std::time::Duration::from_secs(retry_after)).await;
                 retries += 1;
                 continue;

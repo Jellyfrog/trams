@@ -49,11 +49,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     f.user
                         .as_ref()
                         .and_then(|u| u.display_name.clone())
-                        .or_else(|| {
-                            f.application
-                                .as_ref()
-                                .and_then(|a| a.display_name.clone())
-                        })
+                        .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
                 })
                 .unwrap_or_else(|| "Unknown".into());
 
@@ -66,8 +62,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             // Strip basic HTML tags for display.
             let content = strip_html(&content);
 
-            let is_selected =
-                app.mode == AppMode::MessageSelect && app.selected_message == Some(i);
+            let is_selected = app.mode == AppMode::MessageSelect && app.selected_message == Some(i);
 
             let header_line = Line::from(vec![
                 Span::styled(

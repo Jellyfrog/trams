@@ -24,10 +24,8 @@ impl GraphClient {
         team_id: &str,
         channel_id: &str,
     ) -> Result<Vec<Message>> {
-        self.get_all_pages(&format!(
-            "/teams/{team_id}/channels/{channel_id}/messages"
-        ))
-        .await
+        self.get_all_pages(&format!("/teams/{team_id}/channels/{channel_id}/messages"))
+            .await
     }
 
     /// List replies to a specific channel message.
@@ -66,15 +64,12 @@ impl GraphClient {
 
     /// List messages in a chat.
     pub async fn list_chat_messages(&self, chat_id: &str) -> Result<Vec<Message>> {
-        self.get_all_pages(&format!("/chats/{chat_id}/messages")).await
+        self.get_all_pages(&format!("/chats/{chat_id}/messages"))
+            .await
     }
 
     /// Send a message to a chat.
-    pub async fn send_chat_message(
-        &self,
-        chat_id: &str,
-        content: &str,
-    ) -> Result<Message> {
+    pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<Message> {
         let body = SendMessage {
             body: SendMessageBody {
                 content_type: "text",
@@ -82,6 +77,7 @@ impl GraphClient {
             },
         };
 
-        self.post(&format!("/chats/{chat_id}/messages"), &body).await
+        self.post(&format!("/chats/{chat_id}/messages"), &body)
+            .await
     }
 }

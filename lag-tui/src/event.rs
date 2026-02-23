@@ -4,6 +4,7 @@ use crossterm::event::{self, Event as CrosstermEvent, KeyEvent, MouseEvent};
 
 /// Application events combining terminal input with async notifications.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum Event {
     /// A key was pressed.
     Key(KeyEvent),

@@ -16,8 +16,9 @@ impl GraphClient {
 
     /// List all channels in a team.
     pub async fn list_channels(&self, team_id: &str) -> Result<Vec<Channel>> {
-        let mut channels: Vec<Channel> =
-            self.get_all_pages(&format!("/teams/{team_id}/channels")).await?;
+        let mut channels: Vec<Channel> = self
+            .get_all_pages(&format!("/teams/{team_id}/channels"))
+            .await?;
 
         for ch in &mut channels {
             ch.team_id = team_id.to_string();

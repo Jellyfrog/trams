@@ -33,10 +33,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                         "-"
                     };
                     let line = Line::from(vec![
-                        Span::styled(
-                            format!("{arrow} "),
-                            Style::default().fg(Color::Yellow),
-                        ),
+                        Span::styled(format!("{arrow} "), Style::default().fg(Color::Yellow)),
                         Span::styled(
                             name.clone(),
                             Style::default()
@@ -64,19 +61,14 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     (line, Style::default())
                 }
                 SidebarItem::Chat { name, .. } => {
-                    let line = Line::from(vec![
-                        Span::raw("  "),
-                        Span::raw(name.clone()),
-                    ]);
+                    let line = Line::from(vec![Span::raw("  "), Span::raw(name.clone())]);
                     (line, Style::default().fg(Color::Gray))
                 }
             };
 
             let mut item_style = style;
             if i == app.sidebar_index && is_focused {
-                item_style = item_style
-                    .bg(Color::DarkGray)
-                    .fg(Color::White);
+                item_style = item_style.bg(Color::DarkGray).fg(Color::White);
             }
 
             ListItem::new(content).style(item_style)

@@ -19,15 +19,13 @@ fn channel_deserialize() {
 
 #[test]
 fn chat_types() {
-    let one_on_one: Chat =
-        serde_json::from_str(r#"{"id": "c1", "chatType": "oneOnOne"}"#).unwrap();
+    let one_on_one: Chat = serde_json::from_str(r#"{"id": "c1", "chatType": "oneOnOne"}"#).unwrap();
     assert_eq!(one_on_one.chat_type, Some(ChatType::OneOnOne));
 
     let group: Chat = serde_json::from_str(r#"{"id": "c2", "chatType": "group"}"#).unwrap();
     assert_eq!(group.chat_type, Some(ChatType::Group));
 
-    let meeting: Chat =
-        serde_json::from_str(r#"{"id": "c3", "chatType": "meeting"}"#).unwrap();
+    let meeting: Chat = serde_json::from_str(r#"{"id": "c3", "chatType": "meeting"}"#).unwrap();
     assert_eq!(meeting.chat_type, Some(ChatType::Meeting));
 
     let unknown: Chat =

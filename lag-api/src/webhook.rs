@@ -50,9 +50,7 @@ pub async fn start_webhook_server(
     Ok(addr)
 }
 
-async fn handle_validation(
-    Query(params): Query<ValidationParams>,
-) -> impl IntoResponse {
+async fn handle_validation(Query(params): Query<ValidationParams>) -> impl IntoResponse {
     match params.validation_token {
         Some(token) => {
             debug!("Responding to subscription validation");

@@ -11,6 +11,7 @@ impl GraphClient {
 
     /// List members of a specific chat.
     pub async fn list_chat_members(&self, chat_id: &str) -> Result<Vec<ChatMember>> {
-        self.get_all_pages(&format!("/chats/{chat_id}/members")).await
+        self.get_all_pages(&format!("/chats/{chat_id}/members"))
+            .await
     }
 }

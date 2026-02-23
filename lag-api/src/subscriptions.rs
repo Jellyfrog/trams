@@ -9,13 +9,8 @@ use crate::models::{ChangeNotification, Subscription};
 /// Identifies what resource a subscription is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
-    ChannelMessages {
-        team_id: String,
-        channel_id: String,
-    },
-    ChatMessages {
-        chat_id: String,
-    },
+    ChannelMessages { team_id: String, channel_id: String },
+    ChatMessages { chat_id: String },
 }
 
 impl SubscriptionTarget {
@@ -55,11 +50,7 @@ impl SubscriptionManager {
     }
 
     /// Subscribe to change notifications for a target resource.
-    pub async fn subscribe(
-        &self,
-        client: &GraphClient,
-        target: SubscriptionTarget,
-    ) -> Result<()> {
+    pub async fn subscribe(&self, client: &GraphClient, target: SubscriptionTarget) -> Result<()> {
         // Max expiration for chatMessage basic notifications is 4320 min (3 days).
         // lifecycleNotificationUrl is required when expiration > 1 hour.
         let lifecycle_url = self.notification_url.replace("/webhook", "/lifecycle");
@@ -75,11 +66,7 @@ impl SubscriptionManager {
         };
 
         let created: Subscription = client.post("/subscriptions", &subscription).await?;
-        info!(
-            "Subscribed to {} (id: {:?})",
-            target.resource(),
-            created.id
-        );
+        info!("Subscribed to {} (id: {:?})", target.resource(), created.id);
 
         self.active.write().await.push((target, created));
         Ok(())
@@ -113,7 +100,10 @@ impl SubscriptionManager {
                     *sub = renewed;
                 }
                 Err(e) => {
-                    warn!("Failed to renew subscription for {}: {e}", target.resource());
+                    warn!(
+                        "Failed to renew subscription for {}: {e}",
+                        target.resource()
+                    );
                 }
             }
         }
@@ -127,7 +117,10 @@ impl SubscriptionManager {
         for (target, sub) in subs.iter() {
             if let Some(ref id) = sub.id {
                 if let Err(e) = client.delete(&format!("/subscriptions/{id}")).await {
-                    warn!("Failed to delete subscription for {}: {e}", target.resource());
+                    warn!(
+                        "Failed to delete subscription for {}: {e}",
+                        target.resource()
+                    );
                 } else {
                     debug!("Deleted subscription for {}", target.resource());
                 }

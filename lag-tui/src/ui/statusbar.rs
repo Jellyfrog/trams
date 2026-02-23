@@ -27,19 +27,13 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            format!("- {user_info}"),
-            Style::default().fg(Color::Gray),
-        ),
+        Span::styled(format!("- {user_info}"), Style::default().fg(Color::Gray)),
         Span::raw("  "),
         status_indicator,
     ]);
 
-    let paragraph = Paragraph::new(header).style(
-        Style::default()
-            .bg(Color::DarkGray)
-            .fg(Color::White),
-    );
+    let paragraph =
+        Paragraph::new(header).style(Style::default().bg(Color::DarkGray).fg(Color::White));
 
     frame.render_widget(paragraph, area);
 }
@@ -77,11 +71,8 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(status_msg, Style::default().fg(Color::DarkGray)),
     ]);
 
-    let paragraph = Paragraph::new(status).style(
-        Style::default()
-            .bg(Color::Black)
-            .fg(Color::White),
-    );
+    let paragraph =
+        Paragraph::new(status).style(Style::default().bg(Color::Black).fg(Color::White));
 
     frame.render_widget(paragraph, area);
 }

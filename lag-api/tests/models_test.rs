@@ -12,7 +12,10 @@ fn deserialize_user() {
     let user: User = serde_json::from_str(json).unwrap();
     assert_eq!(user.id, "user-123");
     assert_eq!(user.display_name.as_deref(), Some("Alice Smith"));
-    assert_eq!(user.user_principal_name.as_deref(), Some("alice@contoso.com"));
+    assert_eq!(
+        user.user_principal_name.as_deref(),
+        Some("alice@contoso.com")
+    );
 }
 
 #[test]

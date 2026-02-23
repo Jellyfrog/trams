@@ -12,6 +12,7 @@ pub enum Focus {
 
 /// Current app mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum AppMode {
     Normal,
     Input,
@@ -29,13 +30,8 @@ pub enum InputMode {
 /// What is currently selected in the sidebar.
 #[derive(Debug, Clone)]
 pub enum ActiveConversation {
-    Channel {
-        team_id: String,
-        channel_id: String,
-    },
-    Chat {
-        chat_id: String,
-    },
+    Channel { team_id: String, channel_id: String },
+    Chat { chat_id: String },
     None,
 }
 
@@ -73,9 +69,12 @@ pub struct App {
     pub input_buffer: String,
     pub input_cursor: usize,
 
-    // Channel switcher state.
+    // Channel switcher state (used once switcher mode is wired up).
+    #[allow(dead_code)]
     pub switcher_query: String,
+    #[allow(dead_code)]
     pub switcher_index: usize,
+    #[allow(dead_code)]
     pub switcher_results: Vec<SidebarItem>,
 
     // Status.
@@ -88,6 +87,7 @@ pub struct App {
 
 /// Items that appear in the sidebar.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum SidebarItem {
     TeamHeader {
         index: usize,
@@ -146,10 +146,8 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| "Unknown Team".into());
 
-            self.sidebar_items.push(SidebarItem::TeamHeader {
-                index: ti,
-                name,
-            });
+            self.sidebar_items
+                .push(SidebarItem::TeamHeader { index: ti, name });
 
             if !team_node.collapsed {
                 for (ci, channel) in team_node.channels.iter().enumerate() {
@@ -324,11 +322,7 @@ impl App {
                                 return format!(
                                     "#{} - {}",
                                     ch.display_name.as_deref().unwrap_or("unknown"),
-                                    team_node
-                                        .team
-                                        .display_name
-                                        .as_deref()
-                                        .unwrap_or("unknown")
+                                    team_node.team.display_name.as_deref().unwrap_or("unknown")
                                 );
                             }
                         }
@@ -339,10 +333,7 @@ impl App {
             ActiveConversation::Chat { chat_id } => {
                 for chat in &self.chats {
                     if chat.id == *chat_id {
-                        return chat
-                            .topic
-                            .clone()
-                            .unwrap_or_else(|| "Direct Chat".into());
+                        return chat.topic.clone().unwrap_or_else(|| "Direct Chat".into());
                     }
                 }
                 "Unknown Chat".into()

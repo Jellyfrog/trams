@@ -15,7 +15,9 @@ use crossterm::terminal::{
 };
 use crossterm::ExecutableCommand;
 use lag_api::models::ChangeNotification;
-use lag_api::{AuthManager, CloudflareTunnel, GraphClient, SubscriptionManager, SubscriptionTarget};
+use lag_api::{
+    AuthManager, CloudflareTunnel, GraphClient, SubscriptionManager, SubscriptionTarget,
+};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::broadcast;
@@ -287,10 +289,7 @@ async fn switch_conversation(
             team_id,
             channel_id,
         } => {
-            match client
-                .list_channel_messages(team_id, channel_id)
-                .await
-            {
+            match client.list_channel_messages(team_id, channel_id).await {
                 Ok(msgs) => app.messages = msgs,
                 Err(e) => {
                     app.status_message = Some(format!("Failed to load messages: {e}"));
@@ -324,11 +323,7 @@ async fn switch_conversation(
     }
 }
 
-async fn send_message(
-    app: &App,
-    client: &GraphClient,
-    content: &str,
-) -> lag_api::Result<()> {
+async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {
     match &app.active {
         ActiveConversation::Channel {
             team_id,
@@ -357,10 +352,7 @@ async fn handle_webhook_notification(
             team_id,
             channel_id,
         } => {
-            if let Ok(msgs) = client
-                .list_channel_messages(team_id, channel_id)
-                .await
-            {
+            if let Ok(msgs) = client.list_channel_messages(team_id, channel_id).await {
                 app.messages = msgs;
             }
         }

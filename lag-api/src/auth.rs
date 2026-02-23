@@ -88,7 +88,9 @@ impl AuthManager {
 
         if !resp.status().is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(LagError::Auth(format!("Device code request failed: {body}")));
+            return Err(LagError::Auth(format!(
+                "Device code request failed: {body}"
+            )));
         }
 
         Ok(resp.json().await?)
@@ -97,8 +99,8 @@ impl AuthManager {
     /// Poll for token completion after user authorizes the device code.
     pub async fn poll_for_token(&self, device_code: &DeviceCodeResponse) -> Result<()> {
         let interval = std::time::Duration::from_secs(device_code.interval.max(5));
-        let deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_secs(device_code.expires_in);
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(device_code.expires_in);
 
         loop {
             if tokio::time::Instant::now() >= deadline {
@@ -129,9 +131,8 @@ impl AuthManager {
                 continue;
             }
 
-            let mut token: TokenResponse = serde_json::from_str(&body).map_err(|_| {
-                LagError::Auth(format!("Unexpected token response: {body}"))
-            })?;
+            let mut token: TokenResponse = serde_json::from_str(&body)
+                .map_err(|_| LagError::Auth(format!("Unexpected token response: {body}")))?;
 
             token.obtained_at = Utc::now();
             self.save_token(&token).await?;
@@ -154,10 +155,7 @@ impl AuthManager {
                 return Ok(token.access_token.clone());
             }
 
-            token
-                .refresh_token
-                .clone()
-                .ok_or(LagError::TokenExpired)?
+            token.refresh_token.clone().ok_or(LagError::TokenExpired)?
         };
 
         let new_token = self.refresh_token(&refresh_needed).await?;
