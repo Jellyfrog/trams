@@ -12,7 +12,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
     let title = if app.mode == AppMode::MessageSelect {
-        " SELECT: r=reply  e=emoji  c=collapse  Esc=exit ".to_string()
+        " SELECT: r=reply  e=edit  d=del  y=yank  o=url  E=emoji  c=collapse  Esc=exit ".to_string()
     } else {
         format!(" {} ", app.active_name())
     };
@@ -105,6 +105,15 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 ""
             };
 
+            let is_own = app.is_own_message(msg);
+            let sender_color = if is_own {
+                Color::Green
+            } else if is_reply {
+                Color::Blue
+            } else {
+                Color::Cyan
+            };
+
             let header_line = Line::from(vec![
                 Span::raw(indent.to_string()),
                 Span::styled(
@@ -118,7 +127,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 Span::styled(
                     sender,
                     Style::default()
-                        .fg(if is_reply { Color::Blue } else { Color::Cyan })
+                        .fg(sender_color)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]);

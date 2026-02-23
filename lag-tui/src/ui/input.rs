@@ -9,7 +9,9 @@ use crate::app::{App, AppMode};
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let is_input_mode = app.mode == AppMode::Input;
 
-    let border_style = if is_input_mode {
+    let border_style = if is_input_mode && app.edit_context.is_some() {
+        Style::default().fg(Color::Yellow)
+    } else if is_input_mode {
         Style::default().fg(Color::Green)
     } else {
         Style::default().fg(Color::DarkGray)
@@ -39,7 +41,9 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(display_text, text_style),
     ]);
 
-    let title = if let Some(ref ctx) = app.reply_context {
+    let title = if app.edit_context.is_some() {
+        " Editing message... (Enter=save, Esc=cancel) ".to_string()
+    } else if let Some(ref ctx) = app.reply_context {
         // Look up the parent message sender name.
         let sender = app
             .messages
