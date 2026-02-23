@@ -98,6 +98,8 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub replies: Vec<Message>,
+    #[serde(default)]
+    pub reactions: Vec<ChatMessageReaction>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -149,6 +151,21 @@ pub struct Attachment {
     pub content_type: Option<String>,
     pub name: Option<String>,
     pub content_url: Option<String>,
+}
+
+/// A reaction on a chat message.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageReaction {
+    pub reaction_type: Option<String>,
+    pub user: Option<ChatMessageReactionIdentitySet>,
+    pub created_date_time: Option<DateTime<Utc>>,
+}
+
+/// Identity set for a reaction.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ChatMessageReactionIdentitySet {
+    pub user: Option<UserIdentity>,
 }
 
 /// Graph API subscription for change notifications.

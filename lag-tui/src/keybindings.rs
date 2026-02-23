@@ -48,6 +48,8 @@ pub enum Action {
     ToggleCollapse,
     /// Reply to selected message.
     Reply,
+    /// Open reaction picker.
+    React,
     /// Page up in message view.
     PageUp,
     /// Page down in message view.
@@ -68,6 +70,7 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
         AppMode::Input => resolve_input(key, input_mode),
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
+        AppMode::ReactionPicker => resolve_reaction_picker(key),
     }
 }
 
@@ -132,8 +135,20 @@ fn resolve_message_select(key: KeyEvent) -> Action {
         (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
         (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
         (KeyModifiers::NONE, KeyCode::Char('r')) => Action::Reply,
+        (KeyModifiers::NONE, KeyCode::Char('e')) => Action::React,
+        (KeyModifiers::NONE, KeyCode::Left | KeyCode::Char('c')) => Action::ToggleCollapse,
         (KeyModifiers::NONE, KeyCode::PageUp) => Action::PageUp,
         (KeyModifiers::NONE, KeyCode::PageDown) => Action::PageDown,
+        _ => Action::None,
+    }
+}
+
+fn resolve_reaction_picker(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Enter) => Action::Select,
+        (KeyModifiers::NONE, KeyCode::Left | KeyCode::Char('h')) => Action::CursorLeft,
+        (KeyModifiers::NONE, KeyCode::Right | KeyCode::Char('l')) => Action::CursorRight,
         _ => Action::None,
     }
 }

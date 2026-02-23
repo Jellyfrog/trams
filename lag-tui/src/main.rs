@@ -23,7 +23,7 @@ use ratatui::Terminal;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
-use crate::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
+use crate::app::{ActiveConversation, App, AppMode, Focus, ReplyContext, TeamNode, REACTION_TYPES};
 use crate::config::Config;
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
@@ -133,7 +133,7 @@ async fn main() -> anyhow::Result<()> {
 
         // Check for webhook notifications (non-blocking).
         while let Ok(notification) = notify_rx.try_recv() {
-            handle_webhook_notification(&mut app, &client, &notification).await;
+            handle_webhook_notification(&mut app, &client, &sub_manager, &notification).await;
         }
 
         match event_handler.next()? {
@@ -212,39 +212,96 @@ async fn handle_action(
                 Focus::Messages => Focus::Sidebar,
             };
         }
-        Action::Up => match app.focus {
-            Focus::Sidebar => app.sidebar_up(),
-            Focus::Messages => {
-                if let Some(sel) = app.selected_message.as_mut() {
-                    if *sel > 0 {
-                        *sel -= 1;
+        Action::Up => {
+            if app.mode == AppMode::ChannelSwitcher {
+                if app.switcher_index > 0 {
+                    app.switcher_index -= 1;
+                }
+            } else {
+                match app.focus {
+                    Focus::Sidebar => app.sidebar_up(),
+                    Focus::Messages => {
+                        if let Some(sel) = app.selected_message.as_mut() {
+                            if *sel > 0 {
+                                *sel -= 1;
+                            }
+                        }
                     }
                 }
             }
-        },
-        Action::Down => match app.focus {
-            Focus::Sidebar => app.sidebar_down(),
-            Focus::Messages => {
-                if let Some(sel) = app.selected_message.as_mut() {
-                    if *sel + 1 < app.messages.len() {
-                        *sel += 1;
+        }
+        Action::Down => {
+            if app.mode == AppMode::ChannelSwitcher {
+                if app.switcher_index + 1 < app.switcher_results.len() {
+                    app.switcher_index += 1;
+                }
+            } else {
+                match app.focus {
+                    Focus::Sidebar => app.sidebar_down(),
+                    Focus::Messages => {
+                        if let Some(sel) = app.selected_message.as_mut() {
+                            if *sel + 1 < app.messages.len() {
+                                *sel += 1;
+                            }
+                        }
                     }
                 }
             }
-        },
+        }
         Action::Select => {
-            if app.focus == Focus::Sidebar {
+            if app.mode == AppMode::ReactionPicker {
+                if let Some(msg_idx) = app.reaction_target.take() {
+                    let (_, api_type) = REACTION_TYPES[app.reaction_index];
+                    let resource_path = match &app.active {
+                        ActiveConversation::Channel {
+                            team_id,
+                            channel_id,
+                        } => {
+                            let msg = &app.messages[msg_idx];
+                            let msg_id = &msg.id;
+                            if let Some(ref parent_id) = msg.reply_to_id {
+                                format!("/teams/{team_id}/channels/{channel_id}/messages/{parent_id}/replies/{msg_id}")
+                            } else {
+                                format!("/teams/{team_id}/channels/{channel_id}/messages/{msg_id}")
+                            }
+                        }
+                        ActiveConversation::Chat { chat_id } => {
+                            let msg_id = &app.messages[msg_idx].id;
+                            format!("/chats/{chat_id}/messages/{msg_id}")
+                        }
+                        ActiveConversation::None => String::new(),
+                    };
+
+                    if !resource_path.is_empty() {
+                        if let Err(e) = client.set_reaction(&resource_path, api_type).await {
+                            app.status_message = Some(format!("Reaction failed: {e}"));
+                        }
+                    }
+                    app.mode = AppMode::MessageSelect;
+                }
+            } else if app.mode == AppMode::ChannelSwitcher {
+                if let Some(conversation) = app.select_switcher_item() {
+                    app.mode = AppMode::Normal;
+                    switch_conversation(app, client, sub_manager, terminal, conversation).await;
+                }
+            } else if app.focus == Focus::Sidebar {
                 if let Some(conversation) = app.select_sidebar_item() {
                     switch_conversation(app, client, sub_manager, terminal, conversation).await;
                 }
             }
         }
         Action::Back => match app.mode {
-            AppMode::Input => app.mode = AppMode::Normal,
+            AppMode::Input => {
+                app.mode = AppMode::Normal;
+                app.reply_context = None;
+            }
             AppMode::ChannelSwitcher => app.mode = AppMode::Normal,
             AppMode::MessageSelect => {
                 app.mode = AppMode::Normal;
                 app.selected_message = None;
+            }
+            AppMode::ReactionPicker => {
+                app.mode = AppMode::MessageSelect;
             }
             AppMode::Normal => {}
         },
@@ -256,14 +313,36 @@ async fn handle_action(
             if app.mode == AppMode::Input {
                 let text = app.take_input();
                 if !text.is_empty() {
-                    if let Err(e) = send_message(app, client, &text).await {
+                    if let Some(ctx) = app.reply_context.take() {
+                        if let Err(e) = client
+                            .send_channel_reply(
+                                &ctx.team_id,
+                                &ctx.channel_id,
+                                &ctx.message_id,
+                                &text,
+                            )
+                            .await
+                        {
+                            app.status_message = Some(format!("Reply failed: {e}"));
+                        }
+                    } else if let Err(e) = send_message(app, client, &text).await {
                         app.status_message = Some(format!("Send failed: {e}"));
                     }
+                } else {
+                    app.reply_context = None;
                 }
                 app.mode = AppMode::Normal;
             }
         }
-        Action::ToggleCollapse => app.toggle_collapse(),
+        Action::ToggleCollapse => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    app.toggle_thread_collapse(idx);
+                }
+            } else {
+                app.toggle_collapse();
+            }
+        }
         Action::NextChannel => {
             app.sidebar_down();
             if let Some(conversation) = app.select_sidebar_item() {
@@ -282,11 +361,41 @@ async fn handle_action(
                 app.selected_message = Some(app.messages.len().saturating_sub(1));
             }
         }
-        Action::InsertChar(c) => app.input_insert(c),
-        Action::Backspace => app.input_backspace(),
+        Action::InsertChar(c) => {
+            if app.mode == AppMode::ChannelSwitcher {
+                app.switcher_query.push(c);
+                app.update_switcher_results();
+            } else {
+                app.input_insert(c);
+            }
+        }
+        Action::Backspace => {
+            if app.mode == AppMode::ChannelSwitcher {
+                app.switcher_query.pop();
+                app.update_switcher_results();
+            } else {
+                app.input_backspace();
+            }
+        }
         Action::Delete => app.input_delete(),
-        Action::CursorLeft => app.input_left(),
-        Action::CursorRight => app.input_right(),
+        Action::CursorLeft => {
+            if app.mode == AppMode::ReactionPicker {
+                if app.reaction_index > 0 {
+                    app.reaction_index -= 1;
+                }
+            } else {
+                app.input_left();
+            }
+        }
+        Action::CursorRight => {
+            if app.mode == AppMode::ReactionPicker {
+                if app.reaction_index + 1 < REACTION_TYPES.len() {
+                    app.reaction_index += 1;
+                }
+            } else {
+                app.input_right();
+            }
+        }
         Action::Home => app.input_cursor = 0,
         Action::End => app.input_cursor = app.input_buffer.len(),
         Action::ToggleMultiLine => {
@@ -301,7 +410,41 @@ async fn handle_action(
         Action::PageDown => {
             app.message_scroll = app.message_scroll.saturating_sub(10);
         }
-        Action::ChannelSwitcher | Action::NextUnread | Action::Reply | Action::None => {}
+        Action::ChannelSwitcher => {
+            app.mode = AppMode::ChannelSwitcher;
+            app.reset_switcher();
+            app.update_switcher_results();
+        }
+        Action::Reply => {
+            if app.mode == AppMode::MessageSelect {
+                if let ActiveConversation::Channel {
+                    ref team_id,
+                    ref channel_id,
+                } = app.active
+                {
+                    if let Some(idx) = app.selected_message {
+                        if let Some(parent_id) = app.resolve_parent_message_id(idx) {
+                            app.reply_context = Some(ReplyContext {
+                                team_id: team_id.clone(),
+                                channel_id: channel_id.clone(),
+                                message_id: parent_id,
+                            });
+                            app.mode = AppMode::Input;
+                        }
+                    }
+                }
+            }
+        }
+        Action::React => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    app.reaction_target = Some(idx);
+                    app.reaction_index = 0;
+                    app.mode = AppMode::ReactionPicker;
+                }
+            }
+        }
+        Action::NextUnread | Action::None => {}
     }
 }
 
@@ -312,6 +455,13 @@ async fn switch_conversation(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     conversation: ActiveConversation,
 ) {
+    // Clear unread for the conversation we're switching to.
+    match &conversation {
+        ActiveConversation::Channel { channel_id, .. } => app.clear_unread(channel_id),
+        ActiveConversation::Chat { chat_id } => app.clear_unread(chat_id),
+        ActiveConversation::None => {}
+    }
+
     app.active = conversation;
     app.messages.clear();
     app.message_scroll = 0;
@@ -395,8 +545,44 @@ async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api
 async fn handle_webhook_notification(
     app: &mut App,
     client: &GraphClient,
-    _notification: &ChangeNotification,
+    sub_manager: &SubscriptionManager,
+    notification: &ChangeNotification,
 ) {
+    // Track stats.
+    app.last_event_time = Some(chrono::Utc::now());
+    app.event_count += 1;
+
+    // Resolve which conversation this notification is for.
+    if let Some(ref sub_id) = notification.subscription_id {
+        if let Some(target) = sub_manager.resolve_target(sub_id).await {
+            let (notif_id, is_active) = match &target {
+                SubscriptionTarget::ChannelMessages {
+                    channel_id, ..
+                } => {
+                    let active = matches!(
+                        &app.active,
+                        ActiveConversation::Channel { channel_id: active_ch, .. }
+                        if active_ch == channel_id
+                    );
+                    (channel_id.clone(), active)
+                }
+                SubscriptionTarget::ChatMessages { chat_id } => {
+                    let active = matches!(
+                        &app.active,
+                        ActiveConversation::Chat { chat_id: active_ch }
+                        if active_ch == chat_id
+                    );
+                    (chat_id.clone(), active)
+                }
+            };
+
+            if !is_active {
+                app.mark_unread(&notif_id);
+                return;
+            }
+        }
+    }
+
     // Reload messages for the active conversation.
     match &app.active {
         ActiveConversation::Channel {

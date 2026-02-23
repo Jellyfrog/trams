@@ -4,7 +4,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState};
 use ratatui::Frame;
 
-use crate::app::{App, AppMode, Focus};
+use std::collections::HashMap;
+
+use crate::app::{App, AppMode, Focus, REACTION_TYPES};
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
@@ -42,11 +44,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let items: Vec<ListItem> = app
-        .messages
+    let visible = app.visible_messages();
+
+    let items: Vec<ListItem> = visible
         .iter()
         .enumerate()
-        .map(|(i, msg)| {
+        .map(|(vi, (orig_idx, msg, hidden_count))| {
             let is_reply = msg.reply_to_id.is_some();
             let indent = if is_reply { "  " } else { "" };
 
@@ -72,15 +75,38 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 .and_then(|b| b.content.clone())
                 .unwrap_or_default();
 
-            // Strip basic HTML tags for display.
             let content = strip_html(&content);
 
-            let is_selected = app.mode == AppMode::MessageSelect && app.selected_message == Some(i);
+            let is_selected =
+                app.mode == AppMode::MessageSelect && app.selected_message == Some(*orig_idx);
 
             let reply_marker = if is_reply { "↳ " } else { "" };
 
+            // Collapse indicator for parent messages that have replies.
+            let collapse_indicator = if !is_reply {
+                let has_replies = app
+                    .messages
+                    .iter()
+                    .any(|m| m.reply_to_id.as_deref() == Some(&msg.id));
+                if has_replies {
+                    if app.collapsed_threads.contains(&msg.id) {
+                        "[▸] "
+                    } else {
+                        "[▾] "
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            };
+
             let header_line = Line::from(vec![
                 Span::raw(indent.to_string()),
+                Span::styled(
+                    collapse_indicator.to_string(),
+                    Style::default().fg(Color::Yellow),
+                ),
                 Span::styled(
                     format!("{reply_marker}[{timestamp}] "),
                     Style::default().fg(Color::DarkGray),
@@ -93,21 +119,57 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 ),
             ]);
 
-            let content_line = Line::from(vec![
+            let mut content_spans = vec![
                 Span::raw(format!("{indent}  ")),
                 Span::raw(content),
-            ]);
+            ];
+
+            if let Some(count) = hidden_count {
+                content_spans.push(Span::styled(
+                    format!(" (+{count} more)"),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::ITALIC),
+                ));
+            }
+
+            let content_line = Line::from(content_spans);
+
+            let mut lines = vec![header_line, content_line];
+
+            // Render reactions if present.
+            if !msg.reactions.is_empty() {
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for r in &msg.reactions {
+                    if let Some(ref rt) = r.reaction_type {
+                        *counts.entry(rt.as_str()).or_insert(0) += 1;
+                    }
+                }
+                if !counts.is_empty() {
+                    let mut reaction_spans = vec![Span::raw(format!("{indent}  "))];
+                    for (emoji, api_type) in &REACTION_TYPES {
+                        if let Some(&count) = counts.get(api_type) {
+                            reaction_spans.push(Span::styled(
+                                format!("{emoji} {count}  "),
+                                Style::default().fg(Color::Yellow),
+                            ));
+                        }
+                    }
+                    lines.push(Line::from(reaction_spans));
+                }
+            }
 
             let mut style = Style::default();
             if is_selected {
                 style = style.bg(Color::DarkGray);
             }
 
-            ListItem::new(vec![header_line, content_line]).style(style)
+            let _ = vi; // used for indexing only
+            ListItem::new(lines).style(style)
         })
         .collect();
 
-    let visible_height = area.height.saturating_sub(2) as usize; // subtract borders
+    let visible_height = area.height.saturating_sub(2) as usize;
     let total = items.len();
     let offset = if total > visible_height {
         total.saturating_sub(visible_height).min(app.message_scroll)
@@ -115,14 +177,17 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         0
     };
 
+    // Map selected_message (original index) to visible index for the list state.
     let mut state = ListState::default();
     if let Some(selected) = app.selected_message {
-        state.select(Some(selected));
+        let vis_idx = visible
+            .iter()
+            .position(|(orig, _, _)| *orig == selected);
+        state.select(vis_idx);
     }
 
     let list = List::new(items).block(block);
 
-    // Adjust scroll offset.
     *state.offset_mut() = offset;
 
     frame.render_stateful_widget(list, area, &mut state);

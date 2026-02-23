@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use lag_api::models::{Channel, Chat, Message, Team, User};
 use lag_api::GraphClient;
 
@@ -18,7 +20,25 @@ pub enum AppMode {
     Input,
     ChannelSwitcher,
     MessageSelect,
+    ReactionPicker,
 }
+
+/// Context for replying to a thread.
+pub struct ReplyContext {
+    pub team_id: String,
+    pub channel_id: String,
+    pub message_id: String,
+}
+
+/// Available reaction types (display emoji, API type name).
+pub const REACTION_TYPES: [(&str, &str); 6] = [
+    ("\u{1f44d}", "like"),
+    ("\u{2764}\u{fe0f}", "heart"),
+    ("\u{1f602}", "laugh"),
+    ("\u{1f62e}", "surprised"),
+    ("\u{1f622}", "sad"),
+    ("\u{1f621}", "angry"),
+];
 
 /// Sub-mode for input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,18 +89,32 @@ pub struct App {
     pub input_buffer: String,
     pub input_cursor: usize,
 
-    // Channel switcher state (used once switcher mode is wired up).
-    #[allow(dead_code)]
+    // Channel switcher state.
     pub switcher_query: String,
-    #[allow(dead_code)]
     pub switcher_index: usize,
-    #[allow(dead_code)]
     pub switcher_results: Vec<SidebarItem>,
 
     // Status.
     pub status_message: Option<String>,
     pub loading: bool,
     pub connected: bool,
+
+    // Reply context.
+    pub reply_context: Option<ReplyContext>,
+
+    // Collapsible threads.
+    pub collapsed_threads: HashSet<String>,
+
+    // Reaction picker state.
+    pub reaction_target: Option<usize>,
+    pub reaction_index: usize,
+
+    // Unread tracking.
+    pub unread: HashSet<String>,
+
+    // Stats.
+    pub last_event_time: Option<DateTime<Utc>>,
+    pub event_count: usize,
 
     // API client (set after auth).
     pub graph_client: Option<Arc<GraphClient>>,
@@ -133,6 +167,13 @@ impl App {
             status_message: None,
             loading: false,
             connected: false,
+            reply_context: None,
+            collapsed_threads: HashSet::new(),
+            reaction_target: None,
+            reaction_index: 0,
+            unread: HashSet::new(),
+            last_event_time: None,
+            event_count: 0,
             graph_client: None,
         }
     }
@@ -341,6 +382,137 @@ impl App {
                 "Unknown Chat".into()
             }
             ActiveConversation::None => "No conversation selected".into(),
+        }
+    }
+
+    /// Resolve the parent message ID for a given message index.
+    /// If the message is a reply, returns its reply_to_id; otherwise returns its own id.
+    pub fn resolve_parent_message_id(&self, index: usize) -> Option<String> {
+        let msg = self.messages.get(index)?;
+        Some(
+            msg.reply_to_id
+                .clone()
+                .unwrap_or_else(|| msg.id.clone()),
+        )
+    }
+
+    /// Toggle thread collapse for the message at the given index.
+    pub fn toggle_thread_collapse(&mut self, msg_index: usize) {
+        if let Some(parent_id) = self.resolve_parent_message_id(msg_index) {
+            if !self.collapsed_threads.remove(&parent_id) {
+                self.collapsed_threads.insert(parent_id);
+            }
+        }
+    }
+
+    /// Returns visible messages after applying thread collapse.
+    /// Each item is (original_index, &Message, hidden_reply_count).
+    pub fn visible_messages(&self) -> Vec<(usize, &Message, Option<usize>)> {
+        let mut result = Vec::new();
+        let mut i = 0;
+        while i < self.messages.len() {
+            let msg = &self.messages[i];
+
+            if msg.reply_to_id.is_none() {
+                // Top-level message — check if its thread is collapsed.
+                let parent_id = &msg.id;
+                if self.collapsed_threads.contains(parent_id) {
+                    result.push((i, msg, None)); // parent message
+
+                    // Collect all replies to this parent.
+                    let mut reply_count = 0;
+                    let mut first_reply_idx = None;
+                    let mut j = i + 1;
+                    while j < self.messages.len() {
+                        if self.messages[j].reply_to_id.as_deref() == Some(parent_id) {
+                            if first_reply_idx.is_none() {
+                                first_reply_idx = Some(j);
+                            }
+                            reply_count += 1;
+                        } else if self.messages[j].reply_to_id.is_none() {
+                            break;
+                        }
+                        j += 1;
+                    }
+
+                    if let Some(first_idx) = first_reply_idx {
+                        let hidden = if reply_count > 1 { reply_count - 1 } else { 0 };
+                        result.push((
+                            first_idx,
+                            &self.messages[first_idx],
+                            if hidden > 0 { Some(hidden) } else { None },
+                        ));
+                    }
+
+                    i = j;
+                    continue;
+                }
+            }
+
+            result.push((i, msg, None));
+            i += 1;
+        }
+        result
+    }
+
+    /// Mark a conversation as unread.
+    pub fn mark_unread(&mut self, id: &str) {
+        self.unread.insert(id.to_string());
+    }
+
+    /// Clear unread status for a conversation.
+    pub fn clear_unread(&mut self, id: &str) {
+        self.unread.remove(id);
+    }
+
+    /// Check if a conversation is unread.
+    pub fn is_unread(&self, id: &str) -> bool {
+        self.unread.contains(id)
+    }
+
+    /// Filter sidebar items by the current switcher query.
+    pub fn update_switcher_results(&mut self) {
+        let query = self.switcher_query.to_lowercase();
+        self.switcher_results = self
+            .sidebar_items
+            .iter()
+            .filter(|item| match item {
+                SidebarItem::Channel { name, .. } | SidebarItem::Chat { name, .. } => {
+                    query.is_empty() || name.to_lowercase().contains(&query)
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+
+        if self.switcher_results.is_empty() {
+            self.switcher_index = 0;
+        } else {
+            self.switcher_index = self.switcher_index.min(self.switcher_results.len() - 1);
+        }
+    }
+
+    /// Reset the switcher state and populate with all channels/chats.
+    pub fn reset_switcher(&mut self) {
+        self.switcher_query.clear();
+        self.switcher_index = 0;
+    }
+
+    /// Return the conversation for the currently selected switcher result.
+    pub fn select_switcher_item(&self) -> Option<ActiveConversation> {
+        match self.switcher_results.get(self.switcher_index)? {
+            SidebarItem::Channel {
+                team_id,
+                channel_id,
+                ..
+            } => Some(ActiveConversation::Channel {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            }),
+            SidebarItem::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
+                chat_id: chat_id.clone(),
+            }),
+            _ => None,
         }
     }
 }

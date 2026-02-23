@@ -39,7 +39,14 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(display_text, text_style),
     ]);
 
+    let title = if app.reply_context.is_some() {
+        " Replying to thread... "
+    } else {
+        ""
+    };
+
     let block = Block::default()
+        .title(title)
         .borders(Borders::ALL)
         .border_style(border_style);
 

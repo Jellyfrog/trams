@@ -43,13 +43,30 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     ]);
                     (line, Style::default())
                 }
-                SidebarItem::Channel { name, .. } => {
+                SidebarItem::Channel {
+                    name, channel_id, ..
+                } => {
+                    let is_unread = app.is_unread(channel_id);
+                    let name_style = if is_unread {
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    };
                     let line = Line::from(vec![
                         Span::raw("  "),
                         Span::styled("#", Style::default().fg(Color::DarkGray)),
-                        Span::raw(name.clone()),
+                        Span::styled(name.clone(), name_style),
                     ]);
-                    (line, Style::default().fg(Color::Gray))
+                    (
+                        line,
+                        if is_unread {
+                            Style::default().fg(Color::White)
+                        } else {
+                            Style::default().fg(Color::Gray)
+                        },
+                    )
                 }
                 SidebarItem::ChatSection => {
                     let line = Line::from(Span::styled(
@@ -60,9 +77,27 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     ));
                     (line, Style::default())
                 }
-                SidebarItem::Chat { name, .. } => {
-                    let line = Line::from(vec![Span::raw("  "), Span::raw(name.clone())]);
-                    (line, Style::default().fg(Color::Gray))
+                SidebarItem::Chat {
+                    name, chat_id, ..
+                } => {
+                    let is_unread = app.is_unread(chat_id);
+                    let name_style = if is_unread {
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    };
+                    let line =
+                        Line::from(vec![Span::raw("  "), Span::styled(name.clone(), name_style)]);
+                    (
+                        line,
+                        if is_unread {
+                            Style::default().fg(Color::White)
+                        } else {
+                            Style::default().fg(Color::Gray)
+                        },
+                    )
                 }
             };
 

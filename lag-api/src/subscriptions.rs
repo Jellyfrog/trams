@@ -139,6 +139,14 @@ impl SubscriptionManager {
         true
     }
 
+    /// Resolve a subscription ID to its target resource.
+    pub async fn resolve_target(&self, subscription_id: &str) -> Option<SubscriptionTarget> {
+        let subs = self.active.read().await;
+        subs.iter()
+            .find(|(_, sub)| sub.id.as_deref() == Some(subscription_id))
+            .map(|(target, _)| target.clone())
+    }
+
     /// Get the expected client_state for validation.
     pub fn client_state(&self) -> &str {
         &self.client_state

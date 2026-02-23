@@ -32,6 +32,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     super::messages::render(frame, app, body_chunks[1]);
     super::input::render(frame, app, main_chunks[2]);
     super::statusbar::render_status(frame, app, main_chunks[3]);
+
+    // Overlays.
+    super::switcher::render(frame, app);
+    super::reaction_picker::render(frame, app);
 }
 
 fn app_sidebar_width(_app: &App, area: Rect) -> u16 {

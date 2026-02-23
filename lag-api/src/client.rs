@@ -48,6 +48,37 @@ impl GraphClient {
         self.request(Method::PATCH, path, Some(body)).await
     }
 
+    /// Make an authenticated POST request that expects 204 No Content.
+    pub async fn post_no_content<B: serde::Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<()> {
+        let url = self.build_url(path);
+        let token = self.auth.access_token().await?;
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .json(body)
+            .send()
+            .await?;
+        let status = resp.status();
+        debug!("POST {url} -> {status}");
+
+        if status.is_success() || status == StatusCode::NO_CONTENT {
+            Ok(())
+        } else {
+            let body = resp.text().await.unwrap_or_default();
+            debug!("POST {url} response body: {body}");
+            Err(LagError::GraphApi {
+                status: status.as_u16(),
+                message: body,
+            })
+        }
+    }
+
     /// Make an authenticated DELETE request.
     pub async fn delete(&self, path: &str) -> Result<()> {
         let url = self.build_url(path);

@@ -57,6 +57,28 @@ impl GraphClient {
         .await
     }
 
+    /// Send a reply to a channel message thread.
+    pub async fn send_channel_reply(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        content: &str,
+    ) -> Result<Message> {
+        let body = SendMessage {
+            body: SendMessageBody {
+                content_type: "text",
+                content: content.to_string(),
+            },
+        };
+
+        self.post(
+            &format!("/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies"),
+            &body,
+        )
+        .await
+    }
+
     /// Send a message to a team channel.
     pub async fn send_channel_message(
         &self,
@@ -97,5 +119,48 @@ impl GraphClient {
 
         self.post(&format!("/chats/{chat_id}/messages"), &body)
             .await
+    }
+
+    /// Set a reaction on a message. `resource_path` is the full path to the message
+    /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
+    pub async fn set_reaction(
+        &self,
+        resource_path: &str,
+        reaction_type: &str,
+    ) -> Result<()> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReactionBody {
+            reaction_type: String,
+        }
+
+        self.post_no_content(
+            &format!("{resource_path}/setReaction"),
+            &ReactionBody {
+                reaction_type: reaction_type.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Remove a reaction from a message.
+    pub async fn unset_reaction(
+        &self,
+        resource_path: &str,
+        reaction_type: &str,
+    ) -> Result<()> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReactionBody {
+            reaction_type: String,
+        }
+
+        self.post_no_content(
+            &format!("{resource_path}/unsetReaction"),
+            &ReactionBody {
+                reaction_type: reaction_type.to_string(),
+            },
+        )
+        .await
     }
 }

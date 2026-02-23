@@ -4,6 +4,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+use chrono;
+
 use crate::app::{App, AppMode};
 
 /// Render the top header bar.
@@ -20,6 +22,38 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled("Disconnected", Style::default().fg(Color::Red))
     };
 
+    let msg_count = Span::styled(
+        format!(" | {} msgs", app.messages.len()),
+        Style::default().fg(Color::DarkGray),
+    );
+
+    let unread_count = if app.unread.is_empty() {
+        Span::raw("")
+    } else {
+        Span::styled(
+            format!(" | {} unread", app.unread.len()),
+            Style::default().fg(Color::Yellow),
+        )
+    };
+
+    let last_event = match app.last_event_time {
+        Some(t) => {
+            let ago = chrono::Utc::now().signed_duration_since(t);
+            let text = if ago.num_seconds() < 60 {
+                format!("{}s ago", ago.num_seconds())
+            } else if ago.num_minutes() < 60 {
+                format!("{}m ago", ago.num_minutes())
+            } else {
+                format!("{}h ago", ago.num_hours())
+            };
+            Span::styled(
+                format!(" | last event: {text} ({})", app.event_count),
+                Style::default().fg(Color::DarkGray),
+            )
+        }
+        None => Span::raw(""),
+    };
+
     let header = Line::from(vec![
         Span::styled(
             " Lag ",
@@ -30,6 +64,9 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("- {user_info}"), Style::default().fg(Color::Gray)),
         Span::raw("  "),
         status_indicator,
+        msg_count,
+        unread_count,
+        last_event,
     ]);
 
     let paragraph =
@@ -45,6 +82,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::Input => "INSERT",
         AppMode::ChannelSwitcher => "SWITCH",
         AppMode::MessageSelect => "SELECT",
+        AppMode::ReactionPicker => "REACT",
     };
 
     let mode_color = match app.mode {
@@ -52,6 +90,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::Input => Color::Green,
         AppMode::ChannelSwitcher => Color::Yellow,
         AppMode::MessageSelect => Color::Magenta,
+        AppMode::ReactionPicker => Color::Yellow,
     };
 
     let status_msg = app
