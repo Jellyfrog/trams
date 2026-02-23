@@ -194,133 +194,136 @@ The Docker image runs `lag-tui` but could also be used to run just the API serve
 ## Implementation Checklist
 
 ### Phase 1: Project Scaffolding
-- [ ] Initialize Cargo workspace with `lag-api` and `lag-tui` crates
-- [ ] Set up workspace `Cargo.toml` with shared dependencies
-- [ ] Add `lag-api/Cargo.toml` with dependencies
-- [ ] Add `lag-tui/Cargo.toml` with dependencies
-- [ ] Create stub `lib.rs` for lag-api and `main.rs` for lag-tui
-- [ ] Verify workspace builds cleanly
+- [x] Initialize Cargo workspace with `lag-api` and `lag-tui` crates
+- [x] Set up workspace `Cargo.toml` with shared dependencies
+- [x] Add `lag-api/Cargo.toml` with dependencies
+- [x] Add `lag-tui/Cargo.toml` with dependencies
+- [x] Create stub `lib.rs` for lag-api and `main.rs` for lag-tui
+- [x] Verify workspace builds cleanly
 
 ### Phase 2: lag-api - Error Types & Models
-- [ ] Define error types in `lag-api/src/error.rs`
-- [ ] Define data models: `Team`, `Channel`, `Chat`, `Message`, `User`, `Subscription` in `lag-api/src/models.rs`
-- [ ] Add serde deserialization for all Graph API response shapes
-- [ ] Add `GraphResponse<T>` wrapper for paginated responses (`@odata.nextLink`)
+- [x] Define error types in `lag-api/src/error.rs`
+- [x] Define data models: `Team`, `Channel`, `Chat`, `Message`, `User`, `Subscription` in `lag-api/src/models.rs`
+- [x] Add serde deserialization for all Graph API response shapes
+- [x] Add `GraphResponse<T>` wrapper for paginated responses (`@odata.nextLink`)
 
 ### Phase 3: lag-api - Authentication
-- [ ] Implement device code flow in `lag-api/src/auth.rs`
-- [ ] Token storage on disk (XDG cache dir)
-- [ ] Automatic token refresh on expiry
-- [ ] Multi-tenant support (`/common/oauth2/v2.0/` endpoints)
-- [ ] Configurable client_id (users register their own Azure AD app)
+- [x] Implement device code flow in `lag-api/src/auth.rs`
+- [x] Token storage on disk (XDG cache dir)
+- [x] Automatic token refresh on expiry
+- [x] Multi-tenant support (`/common/oauth2/v2.0/` endpoints)
+- [x] Configurable client_id (users register their own Azure AD app)
 
 ### Phase 4: lag-api - HTTP Client
-- [ ] Build Graph API client wrapper in `lag-api/src/client.rs`
-- [ ] Automatic `Authorization: Bearer` header injection
-- [ ] Retry on 429 (throttle) with `Retry-After` header respect
-- [ ] Pagination helper (follow `@odata.nextLink`)
+- [x] Build Graph API client wrapper in `lag-api/src/client.rs`
+- [x] Automatic `Authorization: Bearer` header injection
+- [x] Retry on 429 (throttle) with `Retry-After` header respect
+- [x] Pagination helper (follow `@odata.nextLink`)
 
 ### Phase 5: lag-api - Teams & Channels
-- [ ] `GET /me` - fetch current user profile in `lag-api/src/teams.rs`
-- [ ] `GET /me/joinedTeams` - list teams
-- [ ] `GET /teams/{id}/channels` - list channels
+- [x] `GET /me` - fetch current user profile in `lag-api/src/teams.rs`
+- [x] `GET /me/joinedTeams` - list teams
+- [x] `GET /teams/{id}/channels` - list channels
 
 ### Phase 6: lag-api - Chats
-- [ ] `GET /me/chats` - list 1:1 and group chats in `lag-api/src/chats.rs`
-- [ ] `GET /chats/{id}/members` - list chat members
-- [ ] Distinguish chat types (oneOnOne, group)
+- [x] `GET /me/chats` - list 1:1 and group chats in `lag-api/src/chats.rs`
+- [x] `GET /chats/{id}/members` - list chat members
+- [x] Distinguish chat types (oneOnOne, group)
 
 ### Phase 7: lag-api - Messages
-- [ ] `GET /teams/{id}/channels/{id}/messages` - list channel messages in `lag-api/src/messages.rs`
-- [ ] `GET /teams/{id}/channels/{id}/messages/{id}/replies` - list replies
-- [ ] `POST /teams/{id}/channels/{id}/messages` - send channel message
-- [ ] `GET /chats/{id}/messages` - list chat messages
-- [ ] `POST /chats/{id}/messages` - send chat message
-- [ ] Handle message content types (text, html)
+- [x] `GET /teams/{id}/channels/{id}/messages` - list channel messages in `lag-api/src/messages.rs`
+- [x] `GET /teams/{id}/channels/{id}/messages/{id}/replies` - list replies
+- [x] `POST /teams/{id}/channels/{id}/messages` - send channel message
+- [x] `GET /chats/{id}/messages` - list chat messages
+- [x] `POST /chats/{id}/messages` - send chat message
+- [x] Handle message content types (text, html)
 
 ### Phase 8: lag-api - Webhook Subscriptions
-- [ ] Implement subscription CRUD in `lag-api/src/subscriptions.rs`
-- [ ] `POST /subscriptions` - create subscription for channel/chat messages
-- [ ] `PATCH /subscriptions/{id}` - renew before expiry
-- [ ] `DELETE /subscriptions/{id}` - cleanup on exit
-- [ ] Background task for auto-renewal
+- [x] Implement subscription CRUD in `lag-api/src/subscriptions.rs`
+- [x] `POST /subscriptions` - create subscription for channel/chat messages
+- [x] `PATCH /subscriptions/{id}` - renew before expiry
+- [x] `DELETE /subscriptions/{id}` - cleanup on exit
+- [x] Background task for auto-renewal
 
 ### Phase 9: lag-api - Webhook Receiver
-- [ ] HTTP server with axum in `lag-api/src/webhook.rs`
-- [ ] Handle subscription validation (respond to `validationToken` query param)
-- [ ] Parse incoming change notifications
-- [ ] Emit events via `tokio::sync::broadcast` channel
-- [ ] Lifecycle token validation
+- [x] HTTP server with axum in `lag-api/src/webhook.rs`
+- [x] Handle subscription validation (respond to `validationToken` query param)
+- [x] Parse incoming change notifications
+- [x] Emit events via `tokio::sync::broadcast` channel
+- [x] Lifecycle token validation
 
 ### Phase 10: lag-api - Cloudflare Tunnel
-- [ ] Spawn `cloudflared tunnel --url http://localhost:{port}` in `lag-api/src/tunnel.rs`
-- [ ] Parse tunnel URL from cloudflared stdout/stderr
-- [ ] Monitor child process, restart on failure
-- [ ] Graceful shutdown (kill child process on exit)
+- [x] Spawn `cloudflared tunnel --url http://localhost:{port}` in `lag-api/src/tunnel.rs`
+- [x] Parse tunnel URL from cloudflared stdout/stderr
+- [x] Monitor child process, restart on failure
+- [x] Graceful shutdown (kill child process on exit)
 
 ### Phase 11: lag-tui - Basic App Shell
-- [ ] Set up ratatui + crossterm in `lag-tui/src/main.rs`
-- [ ] Terminal initialization and cleanup (raw mode, alternate screen)
-- [ ] Basic event loop in `lag-tui/src/app.rs`
-- [ ] Async integration: bridge tokio tasks with terminal events in `lag-tui/src/event.rs`
+- [x] Set up ratatui + crossterm in `lag-tui/src/main.rs`
+- [x] Terminal initialization and cleanup (raw mode, alternate screen)
+- [x] Basic event loop in `lag-tui/src/app.rs`
+- [x] Async integration: bridge tokio tasks with terminal events in `lag-tui/src/event.rs`
 
 ### Phase 12: lag-tui - Layout
-- [ ] Implement 3-panel Matterhorn layout in `lag-tui/src/ui/layout.rs`
-- [ ] Header bar with user info and connection status
-- [ ] Sidebar panel with team/channel/chat tree
-- [ ] Message display area
-- [ ] Input bar at bottom
-- [ ] Status bar for errors/notifications
+- [x] Implement 3-panel Matterhorn layout in `lag-tui/src/ui/layout.rs`
+- [x] Header bar with user info and connection status
+- [x] Sidebar panel with team/channel/chat tree
+- [x] Message display area
+- [x] Input bar at bottom
+- [x] Status bar for errors/notifications
 
 ### Phase 13: lag-tui - Sidebar
-- [ ] Render teams with collapsible channel lists in `lag-tui/src/ui/sidebar.rs`
-- [ ] Render direct chats section
-- [ ] Highlight current selection
+- [x] Render teams with collapsible channel lists in `lag-tui/src/ui/sidebar.rs`
+- [x] Render direct chats section
+- [x] Highlight current selection
 - [ ] Unread indicators
-- [ ] Keyboard navigation (up/down, enter to select, collapse/expand)
+- [x] Keyboard navigation (up/down, enter to select, collapse/expand)
 
 ### Phase 14: lag-tui - Message Display
-- [ ] Render messages with timestamp and sender in `lag-tui/src/ui/messages.rs`
-- [ ] Scroll through message history
+- [x] Render messages with timestamp and sender in `lag-tui/src/ui/messages.rs`
+- [x] Scroll through message history
 - [ ] Visual distinction for own messages
 - [ ] Reply threading (indented replies)
-- [ ] Auto-scroll to latest message on new messages
+- [x] Auto-scroll to latest message on new messages
 
 ### Phase 15: lag-tui - Input & Sending
-- [ ] Text input widget in `lag-tui/src/ui/input.rs`
-- [ ] Send on Enter
-- [ ] Multi-line toggle with Alt-e
+- [x] Text input widget in `lag-tui/src/ui/input.rs`
+- [x] Send on Enter
+- [x] Multi-line toggle with Alt-e
 - [ ] Input history (up/down arrow for previous messages)
 
 ### Phase 16: lag-tui - Keybindings & Navigation
-- [ ] Implement all keybindings in `lag-tui/src/keybindings.rs`
+- [x] Implement all keybindings in `lag-tui/src/keybindings.rs`
 - [ ] Channel switcher (Ctrl-g fuzzy search)
-- [ ] Quick navigation (Ctrl-n/Ctrl-p, Alt-a for unread)
-- [ ] Message select mode (Ctrl-s)
+- [x] Quick navigation (Ctrl-n/Ctrl-p, Alt-a for unread)
+- [x] Message select mode (Ctrl-s)
 
 ### Phase 17: lag-tui - Integration
-- [ ] Wire up lag-api to lag-tui app state
-- [ ] Login flow on startup (device code displayed in TUI)
-- [ ] Load teams/channels/chats on auth success
-- [ ] Subscribe to active channel/chat webhooks
-- [ ] Real-time message updates from webhook events
-- [ ] Send messages through lag-api
+- [x] Wire up lag-api to lag-tui app state
+- [x] Login flow on startup (device code displayed in TUI)
+- [x] Load teams/channels/chats on auth success
+- [x] Subscribe to active channel/chat webhooks
+- [x] Real-time message updates from webhook events
+- [x] Send messages through lag-api
 
 ### Phase 18: Configuration
-- [ ] Config file parsing (`~/.config/lag/config.toml`) in `lag-tui/src/config.rs`
-- [ ] Configurable client_id, theme, keybindings
-- [ ] CLI args with clap (config path, log level, etc.)
+- [x] Config file parsing (`~/.config/lag/config.toml`) in `lag-tui/src/config.rs`
+- [ ] Configurable theme, keybindings
+- [x] CLI args with clap (config path, log level, etc.)
 
 ### Phase 19: GitHub Actions CI
-- [ ] Create `.github/workflows/ci.yml`
-- [ ] Cargo check, clippy, test on matrix (ubuntu, macos, windows)
-- [ ] Cargo build --release
-- [ ] Upload release artifacts
-- [ ] Cargo cache for faster builds
+- [x] Create `.github/workflows/ci.yml`
+- [x] Cargo check, clippy, test on matrix (ubuntu, macos, windows)
+- [x] Cargo build --release
+- [x] Upload release artifacts
+- [x] Cargo cache for faster builds
 
 ### Phase 20: Docker
-- [ ] Create `Dockerfile` with multi-stage build
-- [ ] Builder: `rust:latest` with cargo build --release
-- [ ] Runtime: `gcr.io/distroless/cc-debian12`
-- [ ] Copy binary + CA certs
-- [ ] Add Docker build to CI workflow
+- [x] Create `Dockerfile` with multi-stage build
+- [x] Builder: `rust:latest` with cargo build --release
+- [x] Runtime: `gcr.io/distroless/cc-debian12`
+- [x] Copy binary + CA certs
+- [x] Add Docker build to CI workflow
+
+### Phase 21: VHS Demo
+- [x] Create `demo.tape` for VHS screenshot generation
