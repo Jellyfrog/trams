@@ -54,14 +54,16 @@ impl GraphClient {
         let token = self.auth.access_token().await?;
 
         let resp = self.http.delete(&url).bearer_auth(&token).send().await?;
+        let status = resp.status();
+        debug!("DELETE {url} -> {status}");
 
-        if resp.status().is_success() || resp.status() == StatusCode::NO_CONTENT {
+        if status.is_success() || status == StatusCode::NO_CONTENT {
             Ok(())
         } else {
-            let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
+            debug!("DELETE {url} response body: {body}");
             Err(LagError::GraphApi {
-                status,
+                status: status.as_u16(),
                 message: body,
             })
         }
@@ -71,6 +73,7 @@ impl GraphClient {
     pub async fn get_all_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
         let mut items = Vec::new();
         let mut url = self.build_url(path);
+        let mut page_num = 0u32;
 
         loop {
             let token = self.auth.access_token().await?;
@@ -78,8 +81,10 @@ impl GraphClient {
 
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
+            debug!("GET {url} -> {status} ({} bytes)", body.len());
 
             if !status.is_success() {
+                debug!("GET {url} response body: {body}");
                 return Err(LagError::GraphApi {
                     status: status.as_u16(),
                     message: body,
@@ -87,11 +92,19 @@ impl GraphClient {
             }
 
             let page: GraphResponse<T> = serde_json::from_str(&body)?;
+            let count = page.value.len();
             items.extend(page.value);
+            page_num += 1;
 
             match page.next_link {
-                Some(next) => url = next,
-                None => break,
+                Some(next) => {
+                    debug!("Page {page_num}: {count} items, fetching next page");
+                    url = next;
+                }
+                None => {
+                    debug!("Page {page_num}: {count} items, no more pages (total: {})", items.len());
+                    break;
+                }
             }
         }
 
@@ -135,15 +148,16 @@ impl GraphClient {
             }
 
             let response_body = resp.text().await.unwrap_or_default();
+            debug!("{method} {url} -> {status} ({} bytes)", response_body.len());
 
             if !status.is_success() {
+                debug!("{method} {url} response body: {response_body}");
                 return Err(LagError::GraphApi {
                     status: status.as_u16(),
                     message: response_body,
                 });
             }
 
-            debug!("{method} {url} -> {status}");
             return Ok(serde_json::from_str(&response_body)?);
         }
     }

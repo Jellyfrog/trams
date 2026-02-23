@@ -4,7 +4,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::post;
-use axum::{Json, Router};
+use axum::Router;
 use serde::Deserialize;
 use tracing::{debug, error, info};
 
@@ -34,7 +34,7 @@ pub async fn start_webhook_server(
 
     let app = Router::new()
         .route("/webhook", post(handle_notification).get(handle_validation))
-        .route("/lifecycle", post(handle_lifecycle))
+        .route("/lifecycle", post(handle_lifecycle).get(handle_validation))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -63,7 +63,7 @@ async fn handle_validation(Query(params): Query<ValidationParams>) -> impl IntoR
 async fn handle_notification(
     State(state): State<Arc<WebhookState>>,
     Query(params): Query<ValidationParams>,
-    body: Option<Json<ChangeNotificationCollection>>,
+    body: String,
 ) -> impl IntoResponse {
     // Handle validation token if present (POST validation).
     if let Some(token) = params.validation_token {
@@ -71,8 +71,12 @@ async fn handle_notification(
         return (StatusCode::OK, token).into_response();
     }
 
-    let Some(Json(notifications)) = body else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let notifications: ChangeNotificationCollection = match serde_json::from_str(&body) {
+        Ok(n) => n,
+        Err(e) => {
+            debug!("Failed to parse notification body: {e}");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
 
     debug!("Received {} notifications", notifications.value.len());
@@ -87,16 +91,16 @@ async fn handle_notification(
 /// Handle lifecycle notifications (subscriptionRemoved, reauthorizationRequired, missed).
 async fn handle_lifecycle(
     Query(params): Query<ValidationParams>,
-    body: Option<Json<serde_json::Value>>,
+    body: String,
 ) -> impl IntoResponse {
     // Lifecycle endpoint also needs to handle validation.
     if let Some(token) = params.validation_token {
-        debug!("Responding to lifecycle validation");
+        debug!("Responding to lifecycle validation (POST)");
         return (StatusCode::OK, token).into_response();
     }
 
-    if let Some(Json(payload)) = body {
-        info!("Lifecycle notification: {payload}");
+    if !body.is_empty() {
+        info!("Lifecycle notification: {body}");
     }
 
     StatusCode::ACCEPTED.into_response()

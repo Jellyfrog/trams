@@ -18,14 +18,30 @@ struct SendMessageBody {
 
 /// Message operations for channels and chats.
 impl GraphClient {
-    /// List messages in a team channel.
+    /// List messages in a team channel, including thread replies.
     pub async fn list_channel_messages(
         &self,
         team_id: &str,
         channel_id: &str,
     ) -> Result<Vec<Message>> {
-        self.get_all_pages(&format!("/teams/{team_id}/channels/{channel_id}/messages"))
-            .await
+        let top_level: Vec<Message> =
+            self.get_all_pages(&format!(
+                "/teams/{team_id}/channels/{channel_id}/messages?$expand=replies"
+            ))
+            .await?;
+
+        // Flatten: each top-level message followed by its replies sorted by time.
+        let mut all_messages = Vec::with_capacity(top_level.len());
+        for mut msg in top_level {
+            let mut replies = std::mem::take(&mut msg.replies);
+            all_messages.push(msg);
+            if !replies.is_empty() {
+                replies.sort_by_key(|r| r.created_date_time);
+                all_messages.extend(replies);
+            }
+        }
+
+        Ok(all_messages)
     }
 
     /// List replies to a specific channel message.

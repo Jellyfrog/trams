@@ -73,8 +73,9 @@ async fn main() -> anyhow::Result<()> {
     let cached = auth.load_cached_token().await?;
 
     if !cached {
-        eprintln!("Opening browser for authentication...");
-        auth.start_interactive_login().await?;
+        let dc = auth.start_device_code_flow().await?;
+        eprintln!("{}", dc.message);
+        auth.poll_for_token(&dc).await?;
     }
 
     let client = Arc::new(GraphClient::new(auth));
@@ -138,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
         match event_handler.next()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let action = resolve(key, &app.mode, &app.input_mode);
-                handle_action(&mut app, &client, &sub_manager, action).await;
+                handle_action(&mut app, &client, &sub_manager, &mut terminal, action).await;
             }
             Event::Resize(_, _) => {} // ratatui handles resize
             _ => {}
@@ -180,6 +181,7 @@ async fn handle_action(
     app: &mut App,
     client: &GraphClient,
     sub_manager: &SubscriptionManager,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     action: Action,
 ) {
     match action {
@@ -213,7 +215,7 @@ async fn handle_action(
         Action::Select => {
             if app.focus == Focus::Sidebar {
                 if let Some(conversation) = app.select_sidebar_item() {
-                    switch_conversation(app, client, sub_manager, conversation).await;
+                    switch_conversation(app, client, sub_manager, terminal, conversation).await;
                 }
             }
         }
@@ -245,13 +247,13 @@ async fn handle_action(
         Action::NextChannel => {
             app.sidebar_down();
             if let Some(conversation) = app.select_sidebar_item() {
-                switch_conversation(app, client, sub_manager, conversation).await;
+                switch_conversation(app, client, sub_manager, terminal, conversation).await;
             }
         }
         Action::PrevChannel => {
             app.sidebar_up();
             if let Some(conversation) = app.select_sidebar_item() {
-                switch_conversation(app, client, sub_manager, conversation).await;
+                switch_conversation(app, client, sub_manager, terminal, conversation).await;
             }
         }
         Action::MessageSelectMode => {
@@ -287,12 +289,17 @@ async fn switch_conversation(
     app: &mut App,
     client: &GraphClient,
     sub_manager: &SubscriptionManager,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     conversation: ActiveConversation,
 ) {
     app.active = conversation;
     app.messages.clear();
     app.message_scroll = 0;
     app.selected_message = None;
+    app.loading = true;
+
+    // Draw immediately to show "Loading..." before the async fetch.
+    let _ = terminal.draw(|frame| ui::render(frame, app));
 
     match &app.active {
         ActiveConversation::Channel {
@@ -331,6 +338,7 @@ async fn switch_conversation(
         }
         ActiveConversation::None => {}
     }
+    app.loading = false;
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {

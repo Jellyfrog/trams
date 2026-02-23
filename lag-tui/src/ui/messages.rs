@@ -22,6 +22,16 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .border_style(border_style);
 
+    if app.loading {
+        let loading = List::new(vec![ListItem::new(Line::from(Span::styled(
+            "Loading messages...",
+            Style::default().fg(Color::Yellow),
+        )))])
+        .block(block);
+        frame.render_widget(loading, area);
+        return;
+    }
+
     if app.messages.is_empty() {
         let empty = List::new(vec![ListItem::new(Line::from(Span::styled(
             "No messages",
@@ -37,6 +47,9 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, msg)| {
+            let is_reply = msg.reply_to_id.is_some();
+            let indent = if is_reply { "  " } else { "" };
+
             let timestamp = msg
                 .created_date_time
                 .map(|dt| dt.format("%H:%M").to_string())
@@ -64,20 +77,26 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
             let is_selected = app.mode == AppMode::MessageSelect && app.selected_message == Some(i);
 
+            let reply_marker = if is_reply { "↳ " } else { "" };
+
             let header_line = Line::from(vec![
+                Span::raw(indent.to_string()),
                 Span::styled(
-                    format!("[{timestamp}] "),
+                    format!("{reply_marker}[{timestamp}] "),
                     Style::default().fg(Color::DarkGray),
                 ),
                 Span::styled(
                     sender,
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(if is_reply { Color::Blue } else { Color::Cyan })
                         .add_modifier(Modifier::BOLD),
                 ),
             ]);
 
-            let content_line = Line::from(Span::raw(content));
+            let content_line = Line::from(vec![
+                Span::raw(format!("{indent}  ")),
+                Span::raw(content),
+            ]);
 
             let mut style = Style::default();
             if is_selected {
@@ -110,16 +129,30 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// Naive HTML tag stripping for message display.
+/// Extracts `alt` attributes from tags (e.g. emoji) so their text is preserved.
 fn strip_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
+    let mut chars = input.chars().peekable();
 
-    for c in input.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            // Collect the entire tag content.
+            let mut tag = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                tag.push(tc);
+            }
+            // Extract alt="..." if present.
+            if let Some(alt_start) = tag.find("alt=\"") {
+                let val_start = alt_start + 5;
+                if let Some(val_end) = tag[val_start..].find('"') {
+                    out.push_str(&tag[val_start..val_start + val_end]);
+                }
+            }
+        } else {
+            out.push(c);
         }
     }
 

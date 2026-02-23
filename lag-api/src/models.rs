@@ -96,6 +96,8 @@ pub struct Message {
     pub mentions: Vec<Mention>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub replies: Vec<Message>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -153,11 +155,13 @@ pub struct Attachment {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Subscription {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub resource: String,
     pub change_type: String,
     pub notification_url: String,
     pub expiration_date_time: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_state: Option<String>,
     /// Required when expirationDateTime is more than 1 hour in the future.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,6 +193,17 @@ pub struct ResourceData {
     pub odata_type: Option<String>,
     #[serde(rename = "@odata.id")]
     pub odata_id: Option<String>,
+}
+
+/// Device code flow response from the `/devicecode` endpoint.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DeviceCodeResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+    pub message: String,
 }
 
 /// Token response from OAuth2 endpoints.

@@ -79,6 +79,7 @@ pub struct App {
 
     // Status.
     pub status_message: Option<String>,
+    pub loading: bool,
     pub connected: bool,
 
     // API client (set after auth).
@@ -130,6 +131,7 @@ impl App {
             switcher_index: 0,
             switcher_results: Vec::new(),
             status_message: None,
+            loading: false,
             connected: false,
             graph_client: None,
         }
