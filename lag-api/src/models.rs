@@ -159,6 +159,9 @@ pub struct Subscription {
     pub notification_url: String,
     pub expiration_date_time: DateTime<Utc>,
     pub client_state: Option<String>,
+    /// Required when expirationDateTime is more than 1 hour in the future.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle_notification_url: Option<String>,
 }
 
 /// Incoming change notification from Graph API.

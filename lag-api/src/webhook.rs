@@ -34,6 +34,7 @@ pub async fn start_webhook_server(
 
     let app = Router::new()
         .route("/webhook", post(handle_notification).get(handle_validation))
+        .route("/lifecycle", post(handle_lifecycle))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -80,6 +81,24 @@ async fn handle_notification(
 
     for notification in notifications.value {
         state.subscription_manager.handle_notification(notification);
+    }
+
+    StatusCode::ACCEPTED.into_response()
+}
+
+/// Handle lifecycle notifications (subscriptionRemoved, reauthorizationRequired, missed).
+async fn handle_lifecycle(
+    Query(params): Query<ValidationParams>,
+    body: Option<Json<serde_json::Value>>,
+) -> impl IntoResponse {
+    // Lifecycle endpoint also needs to handle validation.
+    if let Some(token) = params.validation_token {
+        debug!("Responding to lifecycle validation");
+        return (StatusCode::OK, token).into_response();
+    }
+
+    if let Some(Json(payload)) = body {
+        info!("Lifecycle notification: {payload}");
     }
 
     StatusCode::ACCEPTED.into_response()

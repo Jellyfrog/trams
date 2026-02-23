@@ -60,13 +60,18 @@ impl SubscriptionManager {
         client: &GraphClient,
         target: SubscriptionTarget,
     ) -> Result<()> {
+        // Max expiration for chatMessage basic notifications is 4320 min (3 days).
+        // lifecycleNotificationUrl is required when expiration > 1 hour.
+        let lifecycle_url = self.notification_url.replace("/webhook", "/lifecycle");
+
         let subscription = Subscription {
             id: None,
             resource: target.resource(),
             change_type: "created".to_string(),
             notification_url: self.notification_url.clone(),
-            expiration_date_time: Utc::now() + Duration::minutes(55),
+            expiration_date_time: Utc::now() + Duration::hours(3),
             client_state: Some(self.client_state.clone()),
+            lifecycle_notification_url: Some(lifecycle_url),
         };
 
         let created: Subscription = client.post("/subscriptions", &subscription).await?;
@@ -86,7 +91,7 @@ impl SubscriptionManager {
 
         for (target, sub) in subs.iter_mut() {
             let Some(ref id) = sub.id else { continue };
-            let new_expiry = Utc::now() + Duration::minutes(55);
+            let new_expiry = Utc::now() + Duration::hours(3);
 
             #[derive(serde::Serialize)]
             #[serde(rename_all = "camelCase")]

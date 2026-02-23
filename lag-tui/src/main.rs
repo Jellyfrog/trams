@@ -403,7 +403,7 @@ async fn subscription_renewal_loop(
     sub_manager: Arc<SubscriptionManager>,
     client: Arc<GraphClient>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_secs(45 * 60)); // Renew every 45 min
+    let mut interval = tokio::time::interval(Duration::from_secs(150 * 60)); // Renew every 2.5 hours (subs expire at 3h)
     interval.tick().await; // Skip immediate tick
     loop {
         interval.tick().await;
