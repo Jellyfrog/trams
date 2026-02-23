@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// Azure AD application (client) ID. Users must register their own.
     pub client_id: String,
+    /// Azure AD tenant ID (GUID or domain like "contoso.onmicrosoft.com").
+    /// Required for device code flow authentication.
+    pub tenant_id: String,
     /// Local port for the webhook receiver.
     pub webhook_port: u16,
     /// Whether to enable the cloudflare tunnel for webhooks.
@@ -21,6 +24,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             client_id: String::new(),
+            tenant_id: String::new(),
             webhook_port: 43891,
             enable_tunnel: true,
             log_level: "info".into(),

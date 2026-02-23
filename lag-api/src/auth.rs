@@ -7,7 +7,6 @@ use tracing::{debug, info, warn};
 use crate::error::{LagError, Result};
 use crate::models::{DeviceCodeResponse, TokenResponse};
 
-const AUTHORITY: &str = "https://login.microsoftonline.com/common/oauth2/v2.0";
 const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
     ChannelMessage.Read.All ChannelMessage.Send Chat.ReadWrite \
     ChatMessage.Read ChatMessage.Send offline_access";
@@ -15,24 +14,38 @@ const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
 /// Manages OAuth2 authentication with Microsoft Entra ID.
 pub struct AuthManager {
     client_id: String,
+    tenant_id: String,
     http: reqwest::Client,
     token: RwLock<Option<TokenResponse>>,
     cache_path: PathBuf,
 }
 
 impl AuthManager {
-    pub fn new(client_id: impl Into<String>) -> Self {
+    /// Create a new AuthManager.
+    ///
+    /// `tenant_id` is the Azure AD tenant ID (e.g. "contoso.onmicrosoft.com"
+    /// or a GUID). The device code flow requires a tenant-specific authority,
+    /// `/common` is not supported.
+    pub fn new(client_id: impl Into<String>, tenant_id: impl Into<String>) -> Self {
         let cache_path = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("lag")
             .join("token.json");
 
         Self {
+            tenant_id: tenant_id.into(),
             client_id: client_id.into(),
             http: reqwest::Client::new(),
             token: RwLock::new(None),
             cache_path,
         }
+    }
+
+    fn authority(&self) -> String {
+        format!(
+            "https://login.microsoftonline.com/{}/oauth2/v2.0",
+            self.tenant_id
+        )
     }
 
     /// Try to load a cached token from disk.
@@ -71,7 +84,7 @@ impl AuthManager {
     pub async fn start_device_code_flow(&self) -> Result<DeviceCodeResponse> {
         let resp = self
             .http
-            .post(format!("{AUTHORITY}/devicecode"))
+            .post(format!("{}/devicecode", self.authority()))
             .form(&[
                 ("client_id", self.client_id.as_str()),
                 ("scope", GRAPH_SCOPES),
@@ -102,7 +115,7 @@ impl AuthManager {
 
             let resp = self
                 .http
-                .post(format!("{AUTHORITY}/token"))
+                .post(format!("{}/token", self.authority()))
                 .form(&[
                     ("client_id", self.client_id.as_str()),
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -162,7 +175,7 @@ impl AuthManager {
     async fn refresh_token(&self, refresh_token: &str) -> Result<TokenResponse> {
         let resp = self
             .http
-            .post(format!("{AUTHORITY}/token"))
+            .post(format!("{}/token", self.authority()))
             .form(&[
                 ("client_id", self.client_id.as_str()),
                 ("grant_type", "refresh_token"),

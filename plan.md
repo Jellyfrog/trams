@@ -48,7 +48,8 @@ lag/
 ### Authentication
 - **Device code flow** (`/oauth2/v2.0/devicecode`) for CLI-friendly login
 - Microsoft Entra ID (Azure AD) for business accounts
-- Multi-tenant app registration (`common` authority)
+- **Tenant-specific authority** (device code flow requires `/organizations/{tenant-id}/`, not `/common`)
+- User configures `tenant_id` and `client_id` in `~/.config/lag/config.toml`
 - Token refresh with MSAL-style token cache on disk
 
 ### Required Scopes (Delegated, Free)
