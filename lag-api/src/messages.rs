@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::client::GraphClient;
 use crate::error::Result;
-use crate::models::Message;
+use crate::models::{GraphResponse, Message};
 
 #[derive(Serialize)]
 struct SendMessage {
@@ -18,21 +18,21 @@ struct SendMessageBody {
 
 /// Message operations for channels and chats.
 impl GraphClient {
-    /// List messages in a team channel, including thread replies.
+    /// List recent messages in a team channel, including thread replies.
     pub async fn list_channel_messages(
         &self,
         team_id: &str,
         channel_id: &str,
     ) -> Result<Vec<Message>> {
-        let top_level: Vec<Message> =
-            self.get_all_pages(&format!(
-                "/teams/{team_id}/channels/{channel_id}/messages?$expand=replies"
+        let resp: GraphResponse<Message> = self
+            .get(&format!(
+                "/teams/{team_id}/channels/{channel_id}/messages?$top=50&$expand=replies"
             ))
             .await?;
 
         // Flatten: each top-level message followed by its replies sorted by time.
-        let mut all_messages = Vec::with_capacity(top_level.len());
-        for mut msg in top_level {
+        let mut all_messages = Vec::with_capacity(resp.value.len());
+        for mut msg in resp.value {
             let mut replies = std::mem::take(&mut msg.replies);
             all_messages.push(msg);
             if !replies.is_empty() {
@@ -78,10 +78,12 @@ impl GraphClient {
         .await
     }
 
-    /// List messages in a chat.
+    /// List recent messages in a chat.
     pub async fn list_chat_messages(&self, chat_id: &str) -> Result<Vec<Message>> {
-        self.get_all_pages(&format!("/chats/{chat_id}/messages"))
-            .await
+        let resp: GraphResponse<Message> = self
+            .get(&format!("/chats/{chat_id}/messages?$top=50"))
+            .await?;
+        Ok(resp.value)
     }
 
     /// Send a message to a chat.

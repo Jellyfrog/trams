@@ -200,7 +200,7 @@ async fn load_initial_data(app: &mut App, client: &GraphClient) -> lag_api::Resu
 async fn handle_action(
     app: &mut App,
     client: &GraphClient,
-    sub_manager: &SubscriptionManager,
+    sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     action: Action,
 ) {
@@ -308,7 +308,7 @@ async fn handle_action(
 async fn switch_conversation(
     app: &mut App,
     client: &GraphClient,
-    sub_manager: &SubscriptionManager,
+    sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     conversation: ActiveConversation,
 ) {
@@ -332,14 +332,20 @@ async fn switch_conversation(
                     app.status_message = Some(format!("Failed to load messages: {e}"));
                 }
             }
+            app.loading = false;
 
+            // Subscribe in background — don't block the UI.
             let target = SubscriptionTarget::ChannelMessages {
                 team_id: team_id.clone(),
                 channel_id: channel_id.clone(),
             };
-            if let Err(e) = sub_manager.subscribe(client, target).await {
-                info!("Failed to subscribe to channel: {e}");
-            }
+            let sub_client = app.graph_client.as_ref().unwrap().clone();
+            let sub_mgr = Arc::clone(sub_manager);
+            tokio::spawn(async move {
+                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
+                    info!("Failed to subscribe to channel: {e}");
+                }
+            });
         }
         ActiveConversation::Chat { chat_id } => {
             match client.list_chat_messages(chat_id).await {
@@ -348,17 +354,24 @@ async fn switch_conversation(
                     app.status_message = Some(format!("Failed to load messages: {e}"));
                 }
             }
+            app.loading = false;
 
+            // Subscribe in background — don't block the UI.
             let target = SubscriptionTarget::ChatMessages {
                 chat_id: chat_id.clone(),
             };
-            if let Err(e) = sub_manager.subscribe(client, target).await {
-                info!("Failed to subscribe to chat: {e}");
-            }
+            let sub_client = app.graph_client.as_ref().unwrap().clone();
+            let sub_mgr = Arc::clone(sub_manager);
+            tokio::spawn(async move {
+                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
+                    info!("Failed to subscribe to chat: {e}");
+                }
+            });
         }
-        ActiveConversation::None => {}
+        ActiveConversation::None => {
+            app.loading = false;
+        }
     }
-    app.loading = false;
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {
