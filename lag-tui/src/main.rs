@@ -157,21 +157,41 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn load_initial_data(app: &mut App, client: &GraphClient) -> lag_api::Result<()> {
-    let user = client.me().await?;
-    app.user = Some(user);
+    // Fetch user, teams, and chats in parallel.
+    let (user_result, teams_result, chats_result) = tokio::join!(
+        client.me(),
+        client.list_joined_teams(),
+        client.list_chats(),
+    );
 
-    let teams = client.list_joined_teams().await?;
-    for team in teams {
-        let channels = client.list_channels(&team.id).await.unwrap_or_default();
+    app.user = Some(user_result?);
+    let teams = teams_result?;
+    app.chats = chats_result.unwrap_or_default();
+
+    // Fetch channels for all teams in parallel.
+    let mut channel_tasks = tokio::task::JoinSet::new();
+    for (i, team) in teams.iter().enumerate() {
+        let team_id = team.id.clone();
+        let client = app.graph_client.as_ref().unwrap().clone();
+        channel_tasks.spawn(async move {
+            let channels = client.list_channels(&team_id).await.unwrap_or_default();
+            (i, channels)
+        });
+    }
+
+    let mut team_channels: Vec<(usize, Vec<_>)> = Vec::new();
+    while let Some(Ok(result)) = channel_tasks.join_next().await {
+        team_channels.push(result);
+    }
+    team_channels.sort_by_key(|(i, _)| *i);
+
+    for (team, (_, channels)) in teams.into_iter().zip(team_channels) {
         app.teams.push(TeamNode {
             team,
             channels,
             collapsed: false,
         });
     }
-
-    let chats = client.list_chats().await.unwrap_or_default();
-    app.chats = chats;
 
     app.rebuild_sidebar();
     Ok(())
