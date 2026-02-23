@@ -96,7 +96,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let default_hint = match app.mode {
-        AppMode::MessageSelect => "r: reply | e: emoji | c: collapse | Esc: exit",
+        AppMode::MessageSelect => "r: reply | e: edit | d: del | y: yank | o: url | E: emoji | c: collapse | Esc: exit",
         AppMode::ReactionPicker => "\u{2190}/\u{2192}: choose | Enter: confirm | Esc: cancel",
         _ => "Ctrl+H: help | Ctrl+Q: quit | Tab: focus | i: input | Ctrl+S: select msg",
     };

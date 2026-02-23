@@ -163,4 +163,26 @@ impl GraphClient {
         )
         .await
     }
+
+    /// Edit a message. `resource_path` is the full path to the message
+    /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
+    pub async fn edit_message(
+        &self,
+        resource_path: &str,
+        content: &str,
+    ) -> Result<Message> {
+        let body = SendMessage {
+            body: SendMessageBody {
+                content_type: "text",
+                content: content.to_string(),
+            },
+        };
+
+        self.patch(resource_path, &body).await
+    }
+
+    /// Soft-delete a message. `resource_path` is the full path to the message.
+    pub async fn delete_message(&self, resource_path: &str) -> Result<()> {
+        self.delete(resource_path).await
+    }
 }

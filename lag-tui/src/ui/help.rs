@@ -13,8 +13,8 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let area = frame.area();
 
-    let width = 44u16.min(area.width.saturating_sub(4));
-    let height = 34u16.min(area.height.saturating_sub(2));
+    let width = 48u16.min(area.width.saturating_sub(4));
+    let height = 42u16.min(area.height.saturating_sub(2));
 
     let vertical = Layout::default()
         .direction(Direction::Vertical)
@@ -65,10 +65,17 @@ pub fn render(frame: &mut Frame, app: &App) {
         help_line("    Enter", "Send message", key_style, desc_style),
         help_line("    Esc", "Cancel", key_style, desc_style),
         help_line("    Alt+E", "Toggle multiline", key_style, desc_style),
+        help_line("    \u{2191}/\u{2193}", "Input history", key_style, desc_style),
+        help_line("    Ctrl+\u{2190}/\u{2192}", "Word navigation", key_style, desc_style),
+        help_line("    Alt+B/F", "Word left/right", key_style, desc_style),
         Line::from(""),
         Line::from(Span::styled("  MESSAGE SELECT (Ctrl+S)", header_style)),
         help_line("    r", "Reply to thread", key_style, desc_style),
-        help_line("    e", "React with emoji", key_style, desc_style),
+        help_line("    e", "Edit own message", key_style, desc_style),
+        help_line("    d", "Delete own message", key_style, desc_style),
+        help_line("    y", "Yank (copy) message", key_style, desc_style),
+        help_line("    o", "Open URL in browser", key_style, desc_style),
+        help_line("    E", "React with emoji", key_style, desc_style),
         help_line("    c/\u{2190}", "Collapse/expand thread", key_style, desc_style),
         help_line("    Esc/q", "Exit select mode", key_style, desc_style),
         Line::from(""),

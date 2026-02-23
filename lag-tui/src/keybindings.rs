@@ -56,6 +56,22 @@ pub enum Action {
     PageDown,
     /// Toggle help overlay.
     Help,
+    /// Edit the selected message.
+    EditMessage,
+    /// Delete the selected message.
+    DeleteMessage,
+    /// Yank (copy) selected message content to clipboard.
+    YankMessage,
+    /// Open URLs found in the selected message.
+    OpenUrl,
+    /// Navigate input cursor one word left.
+    WordLeft,
+    /// Navigate input cursor one word right.
+    WordRight,
+    /// Recall previous input from history.
+    HistoryPrev,
+    /// Recall next input from history.
+    HistoryNext,
     /// No action for this key.
     None,
 }
@@ -108,8 +124,14 @@ fn resolve_input(key: KeyEvent, _input_mode: &InputMode) -> Action {
         (KeyModifiers::ALT, KeyCode::Char('e')) => Action::ToggleMultiLine,
         (KeyModifiers::NONE, KeyCode::Backspace) => Action::Backspace,
         (KeyModifiers::NONE, KeyCode::Delete) => Action::Delete,
+        (KeyModifiers::CONTROL, KeyCode::Left) => Action::WordLeft,
+        (KeyModifiers::CONTROL, KeyCode::Right) => Action::WordRight,
+        (KeyModifiers::ALT, KeyCode::Char('b')) => Action::WordLeft,
+        (KeyModifiers::ALT, KeyCode::Char('f')) => Action::WordRight,
         (KeyModifiers::NONE, KeyCode::Left) => Action::CursorLeft,
         (KeyModifiers::NONE, KeyCode::Right) => Action::CursorRight,
+        (KeyModifiers::NONE, KeyCode::Up) => Action::HistoryPrev,
+        (KeyModifiers::NONE, KeyCode::Down) => Action::HistoryNext,
         (KeyModifiers::NONE, KeyCode::Home) | (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
             Action::Home
         }
@@ -141,7 +163,11 @@ fn resolve_message_select(key: KeyEvent) -> Action {
         (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
         (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
         (KeyModifiers::NONE, KeyCode::Char('r')) => Action::Reply,
-        (KeyModifiers::NONE, KeyCode::Char('e')) => Action::React,
+        (KeyModifiers::SHIFT, KeyCode::Char('E')) => Action::React,
+        (KeyModifiers::NONE, KeyCode::Char('e')) => Action::EditMessage,
+        (KeyModifiers::NONE, KeyCode::Char('d')) => Action::DeleteMessage,
+        (KeyModifiers::NONE, KeyCode::Char('y')) => Action::YankMessage,
+        (KeyModifiers::NONE, KeyCode::Char('o')) => Action::OpenUrl,
         (KeyModifiers::NONE, KeyCode::Left | KeyCode::Char('c')) => Action::ToggleCollapse,
         (KeyModifiers::NONE, KeyCode::PageUp) => Action::PageUp,
         (KeyModifiers::NONE, KeyCode::PageDown) => Action::PageDown,
