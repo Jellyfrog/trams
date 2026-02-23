@@ -12,6 +12,14 @@ Lag connects to Microsoft Teams via the Graph API using your work or school (Mic
 - **Teams & channels** — browse all your joined teams and their channels
 - **1:1 and group chats** — view and participate in personal chats
 - **Send messages** — compose and send messages to channels and chats
+- **Edit & delete messages** — edit or delete your own messages (Matterhorn-style `e`/`d` keys)
+- **Reactions** — react to messages with emoji
+- **Reply threading** — reply to threads with collapsible thread display
+- **Yank to clipboard** — copy message content via OSC 52 (works in most modern terminals)
+- **URL opening** — open URLs found in messages with your system browser
+- **Input history** — recall previous messages with Up/Down arrow keys
+- **Word navigation** — jump by word with Ctrl+Left/Right or Alt+B/F
+- **Channel switcher** — fuzzy-search channels and chats with Ctrl+G
 - **Real-time notifications** — receive new messages instantly via Microsoft Graph webhooks and a Cloudflare tunnel (no account required)
 - **Vi-inspired keybindings** — navigate with `j`/`k`, enter insert mode with `i`, and more
 - **Token caching** — OAuth tokens are persisted and automatically refreshed
@@ -170,10 +178,13 @@ lag-tui --config /path/to/config.toml
 
 | Key | Action |
 |---|---|
-| `Enter` | Send message |
+| `Enter` | Send message (or save edit) |
 | `Esc` | Return to normal mode |
 | `Ctrl-a` / `Home` | Move cursor to start |
 | `Ctrl-e` / `End` | Move cursor to end |
+| `Ctrl-Left` / `Alt-b` | Move cursor one word left |
+| `Ctrl-Right` / `Alt-f` | Move cursor one word right |
+| `Up` / `Down` | Navigate input history |
 | `Alt-e` | Toggle multi-line input |
 
 ### Message select mode
@@ -183,6 +194,12 @@ lag-tui --config /path/to/config.toml
 | `j` / `Down` | Next message |
 | `k` / `Up` | Previous message |
 | `r` | Reply to selected message |
+| `e` | Edit your own message |
+| `d` | Delete your own message |
+| `y` | Yank (copy) message to clipboard |
+| `o` | Open first URL in browser |
+| `E` | React with emoji |
+| `c` / `Left` | Collapse/expand thread |
 | `Esc` / `q` | Return to normal mode |
 | `PageUp` / `PageDown` | Scroll messages |
 

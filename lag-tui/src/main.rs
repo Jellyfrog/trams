@@ -26,7 +26,7 @@ use ratatui::Terminal;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
-use crate::app::{ActiveConversation, App, AppMode, Focus, ReplyContext, TeamNode, REACTION_TYPES};
+use crate::app::{ActiveConversation, App, AppMode, EditContext, Focus, ReplyContext, TeamNode, REACTION_TYPES};
 use crate::config::Config;
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
@@ -304,6 +304,9 @@ async fn handle_action(
             AppMode::Input => {
                 app.mode = AppMode::Normal;
                 app.reply_context = None;
+                app.edit_context = None;
+                app.input_buffer.clear();
+                app.input_cursor = 0;
             }
             AppMode::ChannelSwitcher => app.mode = AppMode::Normal,
             AppMode::MessageSelect => {
@@ -326,7 +329,14 @@ async fn handle_action(
             if app.mode == AppMode::Input {
                 let text = app.take_input();
                 if !text.is_empty() {
-                    if let Some(ctx) = app.reply_context.take() {
+                    if let Some(ctx) = app.edit_context.take() {
+                        match client.edit_message(&ctx.resource_path, &text).await {
+                            Ok(_) => {
+                                app.status_message = Some("Message edited".into());
+                            }
+                            Err(e) => app.status_message = Some(format!("Edit failed: {e}")),
+                        }
+                    } else if let Some(ctx) = app.reply_context.take() {
                         match client
                             .send_channel_reply(
                                 &ctx.team_id,
@@ -347,6 +357,7 @@ async fn handle_action(
                     }
                 } else {
                     app.reply_context = None;
+                    app.edit_context = None;
                 }
                 app.mode = AppMode::Normal;
             }
@@ -470,6 +481,111 @@ async fn handle_action(
                 app.mode = AppMode::Help;
             }
         }
+        Action::EditMessage => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    if app.is_own_message(&app.messages[idx]) {
+                        if let Some(resource_path) = app.message_resource_path(idx) {
+                            let content = app
+                                .message_text(idx)
+                                .unwrap_or_default();
+                            let content = strip_html_for_edit(&content);
+                            app.edit_context = Some(EditContext { resource_path });
+                            app.input_buffer = content;
+                            app.input_cursor = app.input_buffer.len();
+                            app.mode = AppMode::Input;
+                        }
+                    } else {
+                        app.status_message = Some("Can only edit your own messages".into());
+                    }
+                }
+            }
+        }
+        Action::DeleteMessage => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    if app.is_own_message(&app.messages[idx]) {
+                        if let Some(resource_path) = app.message_resource_path(idx) {
+                            match client.delete_message(&resource_path).await {
+                                Ok(()) => {
+                                    app.messages.remove(idx);
+                                    app.status_message = Some("Message deleted".into());
+                                    if app.messages.is_empty() {
+                                        app.selected_message = None;
+                                        app.mode = AppMode::Normal;
+                                    } else {
+                                        let new_idx = idx.min(app.messages.len() - 1);
+                                        app.selected_message = Some(new_idx);
+                                    }
+                                }
+                                Err(e) => {
+                                    app.status_message = Some(format!("Delete failed: {e}"));
+                                }
+                            }
+                        }
+                    } else {
+                        app.status_message = Some("Can only delete your own messages".into());
+                    }
+                }
+            }
+        }
+        Action::YankMessage => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    if let Some(content) = app.message_text(idx) {
+                        let content = strip_html_for_edit(&content);
+                        // Use OSC 52 escape sequence to copy to system clipboard.
+                        // This works in most modern terminals (kitty, alacritty, iTerm2, etc.)
+                        use base64::Engine;
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
+                        let _ = crossterm::execute!(
+                            io::stdout(),
+                            crossterm::style::Print(format!("\x1b]52;c;{encoded}\x07"))
+                        );
+                        app.status_message = Some("Copied to clipboard".into());
+                    }
+                }
+            }
+        }
+        Action::OpenUrl => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    if let Some(content) = app.message_text(idx) {
+                        let urls = extract_urls(&content);
+                        if urls.is_empty() {
+                            app.status_message = Some("No URLs found in message".into());
+                        } else {
+                            // Open the first URL found.
+                            let url = &urls[0];
+                            let result = if cfg!(target_os = "macos") {
+                                std::process::Command::new("open").arg(url).spawn()
+                            } else if cfg!(target_os = "windows") {
+                                std::process::Command::new("cmd").args(["/C", "start", url]).spawn()
+                            } else {
+                                std::process::Command::new("xdg-open").arg(url).spawn()
+                            };
+                            match result {
+                                Ok(_) => {
+                                    let msg = if urls.len() > 1 {
+                                        format!("Opened URL (1 of {})", urls.len())
+                                    } else {
+                                        "Opened URL".into()
+                                    };
+                                    app.status_message = Some(msg);
+                                }
+                                Err(e) => {
+                                    app.status_message = Some(format!("Failed to open URL: {e}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Action::WordLeft => app.input_word_left(),
+        Action::WordRight => app.input_word_right(),
+        Action::HistoryPrev => app.history_prev(),
+        Action::HistoryNext => app.history_next(),
         Action::NextUnread | Action::None => {}
     }
 }
@@ -632,10 +748,9 @@ async fn handle_mouse(
                 && col < app.area_input.x + app.area_input.width
                 && row >= app.area_input.y
                 && row < app.area_input.y + app.area_input.height
+                && app.mode != AppMode::Input
             {
-                if app.mode != AppMode::Input {
-                    app.mode = AppMode::Input;
-                }
+                app.mode = AppMode::Input;
             }
         }
         MouseEventKind::ScrollUp => {
@@ -755,6 +870,69 @@ fn spawn_notification_forwarder(
             }
         }
     });
+}
+
+/// Naive HTML tag stripping for putting message content back in the input buffer.
+fn strip_html_for_edit(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for c in input.chars() {
+        if c == '<' {
+            in_tag = true;
+        } else if c == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(c);
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+}
+
+/// Extract URLs from HTML or plain text content.
+fn extract_urls(content: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+
+    // Extract href attributes from anchor tags.
+    let mut search = content;
+    while let Some(href_pos) = search.find("href=\"") {
+        let val_start = href_pos + 6;
+        if let Some(val_end) = search[val_start..].find('"') {
+            let url = &search[val_start..val_start + val_end];
+            if url.starts_with("http://") || url.starts_with("https://") {
+                urls.push(url.to_string());
+            }
+            search = &search[val_start + val_end..];
+        } else {
+            break;
+        }
+    }
+
+    // Also find bare URLs in the text.
+    for word in content.split_whitespace() {
+        // Strip HTML tags from the word.
+        let clean: String = {
+            let mut s = String::new();
+            let mut in_tag = false;
+            for c in word.chars() {
+                if c == '<' { in_tag = true; }
+                else if c == '>' { in_tag = false; }
+                else if !in_tag { s.push(c); }
+            }
+            s
+        };
+        if (clean.starts_with("http://") || clean.starts_with("https://"))
+            && !urls.contains(&clean)
+        {
+            urls.push(clean);
+        }
+    }
+
+    urls
 }
 
 async fn subscription_renewal_loop(

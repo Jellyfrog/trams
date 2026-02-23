@@ -32,6 +32,12 @@ pub struct ReplyContext {
     pub message_id: String,
 }
 
+/// Context for editing an existing message.
+pub struct EditContext {
+    /// Full Graph API resource path to the message being edited.
+    pub resource_path: String,
+}
+
 /// Available reaction types (display emoji, API type name).
 pub const REACTION_TYPES: [(&str, &str); 6] = [
     ("\u{1f44d}", "like"),
@@ -103,6 +109,14 @@ pub struct App {
 
     // Reply context.
     pub reply_context: Option<ReplyContext>,
+
+    // Edit context.
+    pub edit_context: Option<EditContext>,
+
+    // Input history.
+    pub input_history: Vec<String>,
+    pub history_index: Option<usize>,
+    pub history_stash: String,
 
     // Collapsible threads.
     pub collapsed_threads: HashSet<String>,
@@ -179,6 +193,10 @@ impl App {
             loading: false,
             connected: false,
             reply_context: None,
+            edit_context: None,
+            input_history: Vec::new(),
+            history_index: None,
+            history_stash: String::new(),
             collapsed_threads: HashSet::new(),
             reaction_target: None,
             reaction_index: 0,
@@ -359,11 +377,92 @@ impl App {
         }
     }
 
-    /// Take the current input buffer content and reset.
+    /// Move cursor one word left.
+    pub fn input_word_left(&mut self) {
+        if self.input_cursor == 0 {
+            return;
+        }
+        let bytes = self.input_buffer.as_bytes();
+        let mut pos = self.input_cursor;
+        // Skip whitespace to the left.
+        while pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
+            pos -= 1;
+        }
+        // Skip non-whitespace to the left.
+        while pos > 0 && !bytes[pos - 1].is_ascii_whitespace() {
+            pos -= 1;
+        }
+        self.input_cursor = pos;
+    }
+
+    /// Move cursor one word right.
+    pub fn input_word_right(&mut self) {
+        let len = self.input_buffer.len();
+        if self.input_cursor >= len {
+            return;
+        }
+        let bytes = self.input_buffer.as_bytes();
+        let mut pos = self.input_cursor;
+        // Skip non-whitespace to the right.
+        while pos < len && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        // Skip whitespace to the right.
+        while pos < len && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        self.input_cursor = pos;
+    }
+
+    /// Navigate to previous entry in input history.
+    pub fn history_prev(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        match self.history_index {
+            None => {
+                // Save current input as stash.
+                self.history_stash = self.input_buffer.clone();
+                let idx = self.input_history.len() - 1;
+                self.history_index = Some(idx);
+                self.input_buffer = self.input_history[idx].clone();
+            }
+            Some(idx) if idx > 0 => {
+                let new_idx = idx - 1;
+                self.history_index = Some(new_idx);
+                self.input_buffer = self.input_history[new_idx].clone();
+            }
+            _ => {}
+        }
+        self.input_cursor = self.input_buffer.len();
+    }
+
+    /// Navigate to next entry in input history.
+    pub fn history_next(&mut self) {
+        if let Some(idx) = self.history_index {
+            if idx + 1 < self.input_history.len() {
+                let new_idx = idx + 1;
+                self.history_index = Some(new_idx);
+                self.input_buffer = self.input_history[new_idx].clone();
+            } else {
+                // Restore stashed input.
+                self.history_index = None;
+                self.input_buffer = std::mem::take(&mut self.history_stash);
+            }
+            self.input_cursor = self.input_buffer.len();
+        }
+    }
+
+    /// Take the current input buffer content, add to history, and reset.
     pub fn take_input(&mut self) -> String {
         let text = self.input_buffer.clone();
         self.input_buffer.clear();
         self.input_cursor = 0;
+        self.history_index = None;
+        self.history_stash.clear();
+        if !text.is_empty() {
+            self.input_history.push(text.clone());
+        }
         text
     }
 
@@ -436,7 +535,7 @@ impl App {
                     result.push((i, msg, None)); // parent message
 
                     // Collect all replies to this parent.
-                    let mut reply_count = 0;
+                    let mut reply_count: usize = 0;
                     let mut first_reply_idx = None;
                     let mut j = i + 1;
                     while j < self.messages.len() {
@@ -452,7 +551,7 @@ impl App {
                     }
 
                     if let Some(first_idx) = first_reply_idx {
-                        let hidden = if reply_count > 1 { reply_count - 1 } else { 0 };
+                        let hidden = reply_count.saturating_sub(1);
                         result.push((
                             first_idx,
                             &self.messages[first_idx],
@@ -512,6 +611,52 @@ impl App {
     pub fn reset_switcher(&mut self) {
         self.switcher_query.clear();
         self.switcher_index = 0;
+    }
+
+    /// Build the Graph API resource path for a message at the given index.
+    pub fn message_resource_path(&self, index: usize) -> Option<String> {
+        let msg = self.messages.get(index)?;
+        let msg_id = &msg.id;
+        match &self.active {
+            ActiveConversation::Channel {
+                team_id,
+                channel_id,
+            } => {
+                if let Some(ref parent_id) = msg.reply_to_id {
+                    Some(format!(
+                        "/teams/{team_id}/channels/{channel_id}/messages/{parent_id}/replies/{msg_id}"
+                    ))
+                } else {
+                    Some(format!(
+                        "/teams/{team_id}/channels/{channel_id}/messages/{msg_id}"
+                    ))
+                }
+            }
+            ActiveConversation::Chat { chat_id } => {
+                Some(format!("/chats/{chat_id}/messages/{msg_id}"))
+            }
+            ActiveConversation::None => None,
+        }
+    }
+
+    /// Get the plain text content of a message at the given index.
+    pub fn message_text(&self, index: usize) -> Option<String> {
+        let msg = self.messages.get(index)?;
+        msg.body
+            .as_ref()
+            .and_then(|b| b.content.clone())
+    }
+
+    /// Check if the current user sent the message at the given index.
+    pub fn is_own_message(&self, msg: &lag_api::models::Message) -> bool {
+        if let (Some(user), Some(from)) = (&self.user, &msg.from) {
+            if let Some(ref msg_user) = from.user {
+                if let (Some(ref user_id), Some(ref msg_user_id)) = (&Some(user.id.clone()), &msg_user.id) {
+                    return user_id == msg_user_id;
+                }
+            }
+        }
+        false
     }
 
     /// Return the conversation for the currently selected switcher result.
