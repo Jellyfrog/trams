@@ -4,6 +4,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use lag_api::models::{Channel, Chat, Message, Team, User};
 use lag_api::GraphClient;
+use ratatui::layout::Rect;
 
 /// Which panel has focus.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum AppMode {
     ChannelSwitcher,
     MessageSelect,
     ReactionPicker,
+    Help,
 }
 
 /// Context for replying to a thread.
@@ -115,6 +117,15 @@ pub struct App {
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
     pub event_count: usize,
+    pub total_messages_sent: usize,
+
+    // Help mode: remember previous mode to restore on close.
+    pub previous_mode: Option<AppMode>,
+
+    // Layout areas for mouse hit-testing.
+    pub area_sidebar: Rect,
+    pub area_messages: Rect,
+    pub area_input: Rect,
 
     // API client (set after auth).
     pub graph_client: Option<Arc<GraphClient>>,
@@ -174,6 +185,11 @@ impl App {
             unread: HashSet::new(),
             last_event_time: None,
             event_count: 0,
+            total_messages_sent: 0,
+            previous_mode: None,
+            area_sidebar: Rect::default(),
+            area_messages: Rect::default(),
+            area_input: Rect::default(),
             graph_client: None,
         }
     }

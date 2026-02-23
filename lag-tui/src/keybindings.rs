@@ -54,6 +54,8 @@ pub enum Action {
     PageUp,
     /// Page down in message view.
     PageDown,
+    /// Toggle help overlay.
+    Help,
     /// No action for this key.
     None,
 }
@@ -64,6 +66,9 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
         return Action::Quit;
     }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('h') {
+        return Action::Help;
+    }
 
     match mode {
         AppMode::Normal => resolve_normal(key),
@@ -71,6 +76,7 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
         AppMode::ReactionPicker => resolve_reaction_picker(key),
+        AppMode::Help => resolve_help(key),
     }
 }
 
@@ -151,4 +157,8 @@ fn resolve_reaction_picker(key: KeyEvent) -> Action {
         (KeyModifiers::NONE, KeyCode::Right | KeyCode::Char('l')) => Action::CursorRight,
         _ => Action::None,
     }
+}
+
+fn resolve_help(_key: KeyEvent) -> Action {
+    Action::Back // any key closes help
 }

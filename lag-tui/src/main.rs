@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
-use crossterm::event::KeyEventKind;
+use crossterm::event::{
+    KeyEventKind, MouseButton, MouseEvent, MouseEventKind, EnableMouseCapture,
+    DisableMouseCapture,
+};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -100,7 +103,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Initialize terminal.
     enable_raw_mode()?;
-    io::stdout().execute(EnterAlternateScreen)?;
+    io::stdout()
+        .execute(EnterAlternateScreen)?
+        .execute(EnableMouseCapture)?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
@@ -129,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     let event_handler = EventHandler::new(Duration::from_millis(100));
 
     while app.running {
-        terminal.draw(|frame| ui::render(frame, &app))?;
+        terminal.draw(|frame| ui::render(frame, &mut app))?;
 
         // Check for webhook notifications (non-blocking).
         while let Ok(notification) = notify_rx.try_recv() {
@@ -141,6 +146,9 @@ async fn main() -> anyhow::Result<()> {
                 let action = resolve(key, &app.mode, &app.input_mode);
                 handle_action(&mut app, &client, &sub_manager, &mut terminal, action).await;
             }
+            Event::Mouse(mouse) => {
+                handle_mouse(&mut app, &client, &sub_manager, &mut terminal, mouse).await;
+            }
             Event::Resize(_, _) => {} // ratatui handles resize
             _ => {}
         }
@@ -151,7 +159,9 @@ async fn main() -> anyhow::Result<()> {
     sub_manager.unsubscribe_all(&client).await;
 
     disable_raw_mode()?;
-    io::stdout().execute(LeaveAlternateScreen)?;
+    io::stdout()
+        .execute(DisableMouseCapture)?
+        .execute(LeaveAlternateScreen)?;
 
     Ok(())
 }
@@ -303,6 +313,9 @@ async fn handle_action(
             AppMode::ReactionPicker => {
                 app.mode = AppMode::MessageSelect;
             }
+            AppMode::Help => {
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+            }
             AppMode::Normal => {}
         },
         Action::SendMessage => {
@@ -314,7 +327,7 @@ async fn handle_action(
                 let text = app.take_input();
                 if !text.is_empty() {
                     if let Some(ctx) = app.reply_context.take() {
-                        if let Err(e) = client
+                        match client
                             .send_channel_reply(
                                 &ctx.team_id,
                                 &ctx.channel_id,
@@ -323,10 +336,14 @@ async fn handle_action(
                             )
                             .await
                         {
-                            app.status_message = Some(format!("Reply failed: {e}"));
+                            Ok(_) => app.total_messages_sent += 1,
+                            Err(e) => app.status_message = Some(format!("Reply failed: {e}")),
                         }
-                    } else if let Err(e) = send_message(app, client, &text).await {
-                        app.status_message = Some(format!("Send failed: {e}"));
+                    } else {
+                        match send_message(app, client, &text).await {
+                            Ok(_) => app.total_messages_sent += 1,
+                            Err(e) => app.status_message = Some(format!("Send failed: {e}")),
+                        }
                     }
                 } else {
                     app.reply_context = None;
@@ -444,6 +461,15 @@ async fn handle_action(
                 }
             }
         }
+        Action::Help => {
+            if app.mode == AppMode::Help {
+                // Toggle off: return to previous mode.
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+            } else {
+                app.previous_mode = Some(app.mode.clone());
+                app.mode = AppMode::Help;
+            }
+        }
         Action::NextUnread | Action::None => {}
     }
 }
@@ -470,6 +496,7 @@ async fn switch_conversation(
 
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
+    // Note: app is already &mut App here so this works with the new signature.
 
     match &app.active {
         ActiveConversation::Channel {
@@ -540,6 +567,115 @@ async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api
         ActiveConversation::None => {}
     }
     Ok(())
+}
+
+async fn handle_mouse(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &Arc<SubscriptionManager>,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse: MouseEvent,
+) {
+    let col = mouse.column;
+    let row = mouse.row;
+
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            // Click in sidebar area.
+            if col >= app.area_sidebar.x
+                && col < app.area_sidebar.x + app.area_sidebar.width
+                && row >= app.area_sidebar.y
+                && row < app.area_sidebar.y + app.area_sidebar.height
+            {
+                app.focus = Focus::Sidebar;
+                // Compute clicked item index (offset by 1 for border).
+                let clicked_row = (row - app.area_sidebar.y).saturating_sub(1) as usize;
+                if clicked_row < app.sidebar_items.len() {
+                    app.sidebar_index = clicked_row;
+                    if let Some(conversation) = app.select_sidebar_item() {
+                        switch_conversation(app, client, sub_manager, terminal, conversation)
+                            .await;
+                    }
+                }
+            }
+            // Click in messages area.
+            else if col >= app.area_messages.x
+                && col < app.area_messages.x + app.area_messages.width
+                && row >= app.area_messages.y
+                && row < app.area_messages.y + app.area_messages.height
+            {
+                app.focus = Focus::Messages;
+                if !app.messages.is_empty() {
+                    let visible = app.visible_messages();
+                    // Each message takes ~2-3 lines; estimate index from row position.
+                    let clicked_row = (row - app.area_messages.y).saturating_sub(1) as usize;
+                    // Rough estimate: each message is ~3 lines.
+                    let visible_height = app.area_messages.height.saturating_sub(2) as usize;
+                    let total = visible.len();
+                    let offset = if total > visible_height / 3 {
+                        total.saturating_sub(visible_height / 3).min(app.message_scroll)
+                    } else {
+                        0
+                    };
+                    let approx_idx = offset + clicked_row / 3;
+                    if approx_idx < visible.len() {
+                        let (orig_idx, _, _) = visible[approx_idx];
+                        app.selected_message = Some(orig_idx);
+                        if app.mode != AppMode::MessageSelect {
+                            app.mode = AppMode::MessageSelect;
+                        }
+                    }
+                }
+            }
+            // Click in input area.
+            else if col >= app.area_input.x
+                && col < app.area_input.x + app.area_input.width
+                && row >= app.area_input.y
+                && row < app.area_input.y + app.area_input.height
+            {
+                if app.mode != AppMode::Input {
+                    app.mode = AppMode::Input;
+                }
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            // Scroll in messages area.
+            if col >= app.area_messages.x
+                && col < app.area_messages.x + app.area_messages.width
+                && row >= app.area_messages.y
+                && row < app.area_messages.y + app.area_messages.height
+            {
+                app.message_scroll = app.message_scroll.saturating_add(3);
+            }
+            // Scroll in sidebar area.
+            else if col >= app.area_sidebar.x
+                && col < app.area_sidebar.x + app.area_sidebar.width
+                && row >= app.area_sidebar.y
+                && row < app.area_sidebar.y + app.area_sidebar.height
+            {
+                app.sidebar_up();
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            // Scroll in messages area.
+            if col >= app.area_messages.x
+                && col < app.area_messages.x + app.area_messages.width
+                && row >= app.area_messages.y
+                && row < app.area_messages.y + app.area_messages.height
+            {
+                app.message_scroll = app.message_scroll.saturating_sub(3);
+            }
+            // Scroll in sidebar area.
+            else if col >= app.area_sidebar.x
+                && col < app.area_sidebar.x + app.area_sidebar.width
+                && row >= app.area_sidebar.y
+                && row < app.area_sidebar.y + app.area_sidebar.height
+            {
+                app.sidebar_down();
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn handle_webhook_notification(

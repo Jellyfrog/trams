@@ -11,7 +11,11 @@ use crate::app::{App, AppMode, Focus, REACTION_TYPES};
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
-    let title = format!(" {} ", app.active_name());
+    let title = if app.mode == AppMode::MessageSelect {
+        " SELECT: r=reply  e=emoji  c=collapse  Esc=exit ".to_string()
+    } else {
+        format!(" {} ", app.active_name())
+    };
 
     let border_style = if is_focused {
         Style::default().fg(Color::Cyan)
@@ -159,9 +163,21 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 }
             }
 
+            // Highlight the reply target message when composing a reply.
+            let is_reply_target = app.mode == AppMode::Input
+                && app.reply_context.is_some()
+                && app
+                    .reply_context
+                    .as_ref()
+                    .map(|ctx| ctx.message_id == msg.id || msg.reply_to_id.as_deref() == Some(&ctx.message_id))
+                    .unwrap_or(false)
+                && msg.reply_to_id.is_none(); // only highlight parent
+
             let mut style = Style::default();
             if is_selected {
                 style = style.bg(Color::DarkGray);
+            } else if is_reply_target {
+                style = style.bg(Color::Rgb(40, 40, 60));
             }
 
             let _ = vi; // used for indexing only

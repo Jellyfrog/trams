@@ -47,26 +47,27 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     name, channel_id, ..
                 } => {
                     let is_unread = app.is_unread(channel_id);
-                    let name_style = if is_unread {
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD)
+                    let (prefix, name_style, item_fg) = if is_unread {
+                        (
+                            Span::styled("* ", Style::default().fg(Color::Rgb(255, 165, 0))),
+                            Style::default()
+                                .fg(Color::Rgb(255, 165, 0))
+                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(Color::Rgb(255, 165, 0)),
+                        )
                     } else {
-                        Style::default()
+                        (
+                            Span::raw("  "),
+                            Style::default(),
+                            Style::default().fg(Color::Gray),
+                        )
                     };
                     let line = Line::from(vec![
-                        Span::raw("  "),
+                        prefix,
                         Span::styled("#", Style::default().fg(Color::DarkGray)),
                         Span::styled(name.clone(), name_style),
                     ]);
-                    (
-                        line,
-                        if is_unread {
-                            Style::default().fg(Color::White)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    )
+                    (line, item_fg)
                 }
                 SidebarItem::ChatSection => {
                     let line = Line::from(Span::styled(
@@ -81,23 +82,24 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     name, chat_id, ..
                 } => {
                     let is_unread = app.is_unread(chat_id);
-                    let name_style = if is_unread {
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD)
+                    let (prefix, name_style, item_fg) = if is_unread {
+                        (
+                            Span::styled("* ", Style::default().fg(Color::Rgb(255, 165, 0))),
+                            Style::default()
+                                .fg(Color::Rgb(255, 165, 0))
+                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(Color::Rgb(255, 165, 0)),
+                        )
                     } else {
-                        Style::default()
+                        (
+                            Span::raw("  "),
+                            Style::default(),
+                            Style::default().fg(Color::Gray),
+                        )
                     };
                     let line =
-                        Line::from(vec![Span::raw("  "), Span::styled(name.clone(), name_style)]);
-                    (
-                        line,
-                        if is_unread {
-                            Style::default().fg(Color::White)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    )
+                        Line::from(vec![prefix, Span::styled(name.clone(), name_style)]);
+                    (line, item_fg)
                 }
             };
 

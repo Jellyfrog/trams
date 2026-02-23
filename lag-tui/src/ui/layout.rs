@@ -4,7 +4,7 @@ use ratatui::Frame;
 use crate::app::App;
 
 /// Render the full Matterhorn-style layout.
-pub fn render(frame: &mut Frame, app: &App) {
+pub fn render(frame: &mut Frame, app: &mut App) {
     let size = frame.area();
 
     // Main layout: header, body, status bar.
@@ -27,6 +27,11 @@ pub fn render(frame: &mut Frame, app: &App) {
         ])
         .split(main_chunks[1]);
 
+    // Store layout areas for mouse hit-testing.
+    app.area_sidebar = body_chunks[0];
+    app.area_messages = body_chunks[1];
+    app.area_input = main_chunks[2];
+
     super::statusbar::render_header(frame, app, main_chunks[0]);
     super::sidebar::render(frame, app, body_chunks[0]);
     super::messages::render(frame, app, body_chunks[1]);
@@ -36,6 +41,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Overlays.
     super::switcher::render(frame, app);
     super::reaction_picker::render(frame, app);
+    super::help::render(frame, app);
 }
 
 fn app_sidebar_width(_app: &App, area: Rect) -> u16 {

@@ -23,7 +23,7 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let msg_count = Span::styled(
-        format!(" | {} msgs", app.messages.len()),
+        format!(" | {} msgs | sent: {}", app.messages.len(), app.total_messages_sent),
         Style::default().fg(Color::DarkGray),
     );
 
@@ -47,7 +47,7 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
                 format!("{}h ago", ago.num_hours())
             };
             Span::styled(
-                format!(" | last event: {text} ({})", app.event_count),
+                format!(" | last event: {text} ({} events)", app.event_count),
                 Style::default().fg(Color::DarkGray),
             )
         }
@@ -83,6 +83,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::ChannelSwitcher => "SWITCH",
         AppMode::MessageSelect => "SELECT",
         AppMode::ReactionPicker => "REACT",
+        AppMode::Help => "HELP",
     };
 
     let mode_color = match app.mode {
@@ -91,12 +92,19 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::ChannelSwitcher => Color::Yellow,
         AppMode::MessageSelect => Color::Magenta,
         AppMode::ReactionPicker => Color::Yellow,
+        AppMode::Help => Color::Cyan,
+    };
+
+    let default_hint = match app.mode {
+        AppMode::MessageSelect => "r: reply | e: emoji | c: collapse | Esc: exit",
+        AppMode::ReactionPicker => "\u{2190}/\u{2192}: choose | Enter: confirm | Esc: cancel",
+        _ => "Ctrl+H: help | Ctrl+Q: quit | Tab: focus | i: input | Ctrl+S: select msg",
     };
 
     let status_msg = app
         .status_message
         .as_deref()
-        .unwrap_or("Ctrl-q: quit | Tab: switch focus | i: input | Ctrl-g: switcher");
+        .unwrap_or(default_hint);
 
     let status = Line::from(vec![
         Span::styled(

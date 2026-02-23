@@ -39,10 +39,26 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(display_text, text_style),
     ]);
 
-    let title = if app.reply_context.is_some() {
-        " Replying to thread... "
+    let title = if let Some(ref ctx) = app.reply_context {
+        // Look up the parent message sender name.
+        let sender = app
+            .messages
+            .iter()
+            .find(|m| m.id == ctx.message_id)
+            .and_then(|m| {
+                m.from.as_ref().and_then(|f| {
+                    f.user
+                        .as_ref()
+                        .and_then(|u| u.display_name.clone())
+                        .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
+                })
+            });
+        match sender {
+            Some(name) => format!(" Replying to {}... ", name),
+            None => " Replying to thread... ".to_string(),
+        }
     } else {
-        ""
+        String::new()
     };
 
     let block = Block::default()
