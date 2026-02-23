@@ -46,10 +46,11 @@ lag/
 ## Microsoft Graph API (Free Tier Only)
 
 ### Authentication
-- **Device code flow** (`/oauth2/v2.0/devicecode`) for CLI-friendly login
-- Microsoft Entra ID (Azure AD) for business accounts
-- **Tenant-specific authority** (device code flow requires `/organizations/{tenant-id}/`, not `/common`)
-- User configures `tenant_id` and `client_id` in `~/.config/lag/config.toml`
+- **Device code flow** (`/oauth2/v2.0/devicecode`) for CLI-friendly login — zero config
+- Microsoft Entra ID (Azure AD) for business/school accounts
+- Uses `/organizations` authority (works for any Azure AD tenant, no tenant ID needed)
+- Ships a default multi-tenant `client_id` — users just run `lag` and log in
+- Optional: users can override `client_id` in `~/.config/lag/config.toml`
 - Token refresh with MSAL-style token cache on disk
 
 ### Required Scopes (Delegated, Free)

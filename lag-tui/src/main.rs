@@ -54,19 +54,8 @@ async fn main() -> anyhow::Result<()> {
         Config::load()
     };
 
-    if config.client_id.is_empty() || config.tenant_id.is_empty() {
-        eprintln!("Error: client_id and tenant_id are not configured.");
-        eprintln!("Create an Azure AD app registration and set both in:");
-        eprintln!("  {}", Config::config_path().display());
-        eprintln!();
-        eprintln!("Example config.toml:");
-        eprintln!("  client_id = \"your-app-client-id\"");
-        eprintln!("  tenant_id = \"your-tenant-id-or-domain\"");
-        std::process::exit(1);
-    }
-
     // Authenticate.
-    let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
+    let auth = Arc::new(AuthManager::new(&config.client_id));
     let cached = auth.load_cached_token().await?;
 
     if !cached {
