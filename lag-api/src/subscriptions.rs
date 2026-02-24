@@ -10,7 +10,8 @@ use crate::models::{ChangeNotification, Subscription};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
     ChannelMessages { team_id: String, channel_id: String },
-    ChatMessages { chat_id: String },
+    /// User-level subscription for all chats the authenticated user is part of.
+    UserChats,
 }
 
 impl SubscriptionTarget {
@@ -20,7 +21,23 @@ impl SubscriptionTarget {
                 team_id,
                 channel_id,
             } => format!("/teams/{team_id}/channels/{channel_id}/messages"),
-            Self::ChatMessages { chat_id } => format!("/chats/{chat_id}/messages"),
+            Self::UserChats => "/me/chats".to_string(),
+        }
+    }
+
+    fn change_type(&self) -> &str {
+        match self {
+            Self::ChannelMessages { .. } => "created",
+            Self::UserChats => "created,updated,deleted",
+        }
+    }
+
+    fn expiration_duration(&self) -> Duration {
+        match self {
+            // Max for chatMessage basic notifications is 4320 min (3 days).
+            Self::ChannelMessages { .. } => Duration::hours(3),
+            // Max for chat resources is 60 minutes.
+            Self::UserChats => Duration::minutes(55),
         }
     }
 }
@@ -51,18 +68,23 @@ impl SubscriptionManager {
 
     /// Subscribe to change notifications for a target resource.
     pub async fn subscribe(&self, client: &GraphClient, target: SubscriptionTarget) -> Result<()> {
-        // Max expiration for chatMessage basic notifications is 4320 min (3 days).
+        let expiration = target.expiration_duration();
+
         // lifecycleNotificationUrl is required when expiration > 1 hour.
-        let lifecycle_url = self.notification_url.replace("/webhook", "/lifecycle");
+        let lifecycle_url = if expiration > Duration::hours(1) {
+            Some(self.notification_url.replace("/webhook", "/lifecycle"))
+        } else {
+            None
+        };
 
         let subscription = Subscription {
             id: None,
             resource: target.resource(),
-            change_type: "created".to_string(),
+            change_type: target.change_type().to_string(),
             notification_url: self.notification_url.clone(),
-            expiration_date_time: Utc::now() + Duration::hours(3),
+            expiration_date_time: Utc::now() + expiration,
             client_state: Some(self.client_state.clone()),
-            lifecycle_notification_url: Some(lifecycle_url),
+            lifecycle_notification_url: lifecycle_url,
         };
 
         let created: Subscription = client.post("/subscriptions", &subscription).await?;
@@ -78,7 +100,7 @@ impl SubscriptionManager {
 
         for (target, sub) in subs.iter_mut() {
             let Some(ref id) = sub.id else { continue };
-            let new_expiry = Utc::now() + Duration::hours(3);
+            let new_expiry = Utc::now() + target.expiration_duration();
 
             #[derive(serde::Serialize)]
             #[serde(rename_all = "camelCase")]
