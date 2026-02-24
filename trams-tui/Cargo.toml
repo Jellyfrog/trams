@@ -1,13 +1,17 @@
 [package]
-name = "lag-tui"
+name = "trams-tui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Terminal user interface for Microsoft Teams"
 
+[[bin]]
+name = "trams"
+path = "src/main.rs"
+
 [dependencies]
-lag-api = { path = "../lag-api" }
+trams-api = { path = "../trams-api" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

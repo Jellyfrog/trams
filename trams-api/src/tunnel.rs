@@ -4,7 +4,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tracing::{debug, info, warn};
 
-use crate::error::{LagError, Result};
+use crate::error::{TramsError, Result};
 
 /// Manages a trycloudflare tunnel process.
 pub struct CloudflareTunnel {
@@ -28,7 +28,7 @@ impl CloudflareTunnel {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
-                LagError::Tunnel(format!(
+                TramsError::Tunnel(format!(
                     "Failed to start cloudflared (is it installed?): {e}"
                 ))
             })?;
@@ -37,7 +37,7 @@ impl CloudflareTunnel {
         let stderr = child
             .stderr
             .take()
-            .ok_or_else(|| LagError::Tunnel("No stderr from cloudflared".into()))?;
+            .ok_or_else(|| TramsError::Tunnel("No stderr from cloudflared".into()))?;
 
         let mut reader = BufReader::new(stderr).lines();
 
@@ -65,13 +65,13 @@ impl CloudflareTunnel {
             Ok(Some(url)) => url,
             Ok(None) => {
                 let _ = child.kill().await;
-                return Err(LagError::Tunnel(
+                return Err(TramsError::Tunnel(
                     "cloudflared exited without providing a tunnel URL".into(),
                 ));
             }
             Err(_) => {
                 let _ = child.kill().await;
-                return Err(LagError::Tunnel(
+                return Err(TramsError::Tunnel(
                     "Timed out waiting for cloudflared tunnel URL".into(),
                 ));
             }

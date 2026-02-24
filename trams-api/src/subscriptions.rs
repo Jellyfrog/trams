@@ -71,7 +71,7 @@ impl SubscriptionManager {
     pub fn new(notification_url: String) -> (Self, broadcast::Receiver<ChangeNotification>, mpsc::Receiver<LifecycleEvent>) {
         let (event_tx, event_rx) = broadcast::channel(256);
         let (lifecycle_tx, lifecycle_rx) = mpsc::channel(64);
-        let client_state = format!("lag-{}", Utc::now().timestamp());
+        let client_state = format!("trams-{}", Utc::now().timestamp());
 
         (
             Self {

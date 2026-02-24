@@ -60,7 +60,7 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 
     let header = Line::from(vec![
         Span::styled(
-            " Lag ",
+            " Trams ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),

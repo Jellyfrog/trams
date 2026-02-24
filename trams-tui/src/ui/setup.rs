@@ -53,10 +53,10 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled("  Welcome to Lag!", header_style)),
+        Line::from(Span::styled("  Welcome to Trams!", header_style)),
         Line::from(""),
         Line::from(Span::styled(
-            "  You need to register an Azure AD app to use Lag.",
+            "  You need to register an Azure AD app to use Trams.",
             text_style,
         )),
         Line::from(""),
@@ -72,7 +72,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         Line::from(""),
         Line::from(Span::styled("  2.", step_style)),
         Line::from(Span::styled(
-            "     Click 'New registration', name it 'Lag'",
+            "     Click 'New registration', name it 'Trams'",
             text_style,
         )),
         Line::from(Span::styled(
