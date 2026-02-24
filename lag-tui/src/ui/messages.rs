@@ -3,12 +3,26 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState};
 use ratatui::Frame;
+use ratatui_image::StatefulImage;
+use ratatui_image::protocol::StatefulProtocol;
 
 use std::collections::HashMap;
 
 use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
 
-pub fn render(frame: &mut Frame, app: &App, area: Rect) {
+/// Tracked image position for overlay rendering.
+struct ImageOverlay {
+    /// URL key into the image cache.
+    url: String,
+    /// Line offset within the ListItem where the placeholder starts.
+    line_offset: usize,
+    /// Number of placeholder lines reserved.
+    placeholder_rows: u16,
+    /// Index in the visible items list.
+    visible_index: usize,
+}
+
+pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
     let title = if app.mode == AppMode::MessageSelect {
@@ -52,6 +66,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     if app.newest_bottom {
         visible.reverse();
     }
+
+    let inner_width = area.width.saturating_sub(2); // account for borders
+    let image_max_cols = inner_width.saturating_sub(4).max(10); // indent margin
+
+    // Build items and track image overlay positions.
+    let mut overlays: Vec<ImageOverlay> = Vec::new();
 
     let items: Vec<ListItem> = visible
         .iter()
@@ -157,10 +177,32 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             let img_srcs = extract_img_srcs(&raw_content);
             for img_url in &img_srcs {
                 match app.image_cache.get(img_url.as_str()) {
-                    Some(CachedImage::Ready(img_lines)) => {
-                        for line in img_lines {
-                            lines.push(line.clone());
+                    Some(CachedImage::Ready {
+                        img_width,
+                        img_height,
+                        ..
+                    }) => {
+                        let line_offset = lines.len();
+                        let rows = if let Some(picker) = &app.image_picker {
+                            super::image::estimate_image_rows(
+                                *img_width,
+                                *img_height,
+                                image_max_cols,
+                                picker,
+                            )
+                        } else {
+                            4 // fallback
+                        };
+                        // Insert blank placeholder lines for the image.
+                        for _ in 0..rows {
+                            lines.push(Line::from(""));
                         }
+                        overlays.push(ImageOverlay {
+                            url: img_url.clone(),
+                            line_offset,
+                            placeholder_rows: rows,
+                            visible_index: vi,
+                        });
                     }
                     Some(CachedImage::Loading) => {
                         lines.push(Line::from(Span::styled(
@@ -227,12 +269,14 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
+    // Compute heights of each item (number of lines).
+    let item_heights: Vec<usize> = items.iter().map(|item| item.height()).collect();
+
     let visible_height = area.height.saturating_sub(2) as usize;
-    let total = items.len();
-    let max_offset = total.saturating_sub(visible_height);
-    let offset = if total > visible_height {
+    let total_lines: usize = item_heights.iter().sum();
+    let max_offset = total_lines.saturating_sub(visible_height);
+    let offset = if total_lines > visible_height {
         if app.newest_bottom {
-            // message_scroll=0 pins to bottom (newest visible).
             max_offset.saturating_sub(app.message_scroll)
         } else {
             max_offset.min(app.message_scroll)
@@ -255,6 +299,44 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     *state.offset_mut() = offset;
 
     frame.render_stateful_widget(list, area, &mut state);
+
+    // Overlay pass: render images at their placeholder positions.
+    if !overlays.is_empty() {
+        let inner = Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(2), area.height.saturating_sub(2));
+
+        for overlay in &overlays {
+            // Compute the Y offset of this item's placeholder within the list.
+            // Sum the heights of all items before this one.
+            let lines_before_item: usize = item_heights[..overlay.visible_index].iter().sum();
+            let abs_line_offset = lines_before_item + overlay.line_offset;
+
+            // Apply scroll offset.
+            if abs_line_offset < offset {
+                continue; // scrolled past
+            }
+            let screen_y = abs_line_offset - offset;
+            if screen_y >= visible_height {
+                continue; // below visible area
+            }
+
+            let img_y = inner.y + screen_y as u16;
+            let available_h = inner.bottom().saturating_sub(img_y);
+            let img_h = overlay.placeholder_rows.min(available_h);
+
+            if img_h == 0 {
+                continue;
+            }
+
+            let img_area = Rect::new(inner.x, img_y, inner.width, img_h);
+
+            if let Some(CachedImage::Ready { protocol, .. }) =
+                app.image_cache.get_mut(&overlay.url)
+            {
+                let image_widget: StatefulImage<StatefulProtocol> = StatefulImage::default();
+                frame.render_stateful_widget(image_widget, img_area, protocol.as_mut());
+            }
+        }
+    }
 }
 
 /// Extract image source URLs from HTML `<img>` tags.

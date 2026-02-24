@@ -74,8 +74,12 @@ async fn main() -> anyhow::Result<()> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    // Create image picker after entering alternate screen (per ratatui-image docs).
+    let picker = ratatui_image::picker::Picker::from_query_stdio()
+        .unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks());
+
     // Run the app; always clean up terminal on exit.
-    let result = run_app(&mut terminal, config).await;
+    let result = run_app(&mut terminal, config, picker).await;
 
     disable_raw_mode()?;
     io::stdout()
@@ -88,10 +92,12 @@ async fn main() -> anyhow::Result<()> {
 async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     config: Config,
+    picker: ratatui_image::picker::Picker,
 ) -> anyhow::Result<()> {
     let mut app = App::new();
     app.config_path = Config::config_path().display().to_string();
     app.newest_bottom = config.newest_bottom;
+    app.image_picker = Some(picker);
 
     // If client_id is empty, show Setup popup and exit on any key.
     if config.client_id.is_empty() {
@@ -265,12 +271,19 @@ async fn post_auth_startup(
         while let Ok((url, maybe_bytes)) = img_rx.try_recv() {
             match maybe_bytes {
                 Some(bytes) => {
-                    let max_width = app.area_messages.width.saturating_sub(6).max(20);
-                    match ui::image::image_to_halfblocks(&bytes, max_width) {
-                        Some(lines) => {
-                            app.image_cache.insert(url, CachedImage::Ready(lines));
-                        }
-                        None => {
+                    if let Some(picker) = &app.image_picker {
+                        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            let (w, h) = (dyn_img.width(), dyn_img.height());
+                            let protocol = Box::new(picker.new_resize_protocol(dyn_img));
+                            app.image_cache.insert(
+                                url,
+                                CachedImage::Ready {
+                                    protocol,
+                                    img_width: w,
+                                    img_height: h,
+                                },
+                            );
+                        } else {
                             app.image_cache.insert(url, CachedImage::Failed);
                         }
                     }
