@@ -1,4 +1,4 @@
-use lag_api::models::*;
+use trams_api::models::*;
 
 #[test]
 fn deserialize_user() {
@@ -221,7 +221,7 @@ fn deserialize_subscription() {
         "changeType": "created",
         "notificationUrl": "https://example.trycloudflare.com/webhook",
         "expirationDateTime": "2025-01-20T12:00:00Z",
-        "clientState": "lag-12345"
+        "clientState": "trams-12345"
     }"#;
 
     let sub: Subscription = serde_json::from_str(json).unwrap();
@@ -241,7 +241,7 @@ fn deserialize_change_notification() {
                 "@odata.type": "#Microsoft.Graph.chatMessage",
                 "@odata.id": "teams/team-1/channels/ch-1/messages/msg-new"
             },
-            "clientState": "lag-12345",
+            "clientState": "trams-12345",
             "tenantId": "tenant-abc"
         }]
     }"##;

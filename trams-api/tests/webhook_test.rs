@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use lag_api::models::ChangeNotification;
-use lag_api::SubscriptionManager;
+use trams_api::models::ChangeNotification;
+use trams_api::SubscriptionManager;
 
 #[tokio::test]
 async fn subscription_manager_handles_valid_notification() {
-    let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
+    let (manager, _rx, _lrx) = SubscriptionManager::new("https://example.com/webhook".into());
     let manager = Arc::new(manager);
 
     let notification = ChangeNotification {
@@ -22,7 +22,7 @@ async fn subscription_manager_handles_valid_notification() {
 
 #[tokio::test]
 async fn subscription_manager_rejects_bad_client_state() {
-    let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
+    let (manager, _rx, _lrx) = SubscriptionManager::new("https://example.com/webhook".into());
 
     let notification = ChangeNotification {
         subscription_id: Some("sub-1".into()),
@@ -38,7 +38,7 @@ async fn subscription_manager_rejects_bad_client_state() {
 
 #[tokio::test]
 async fn subscription_manager_broadcasts_events() {
-    let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
+    let (manager, _rx, _lrx) = SubscriptionManager::new("https://example.com/webhook".into());
     let manager = Arc::new(manager);
     let mut event_rx = manager.subscribe_events();
 
@@ -60,10 +60,10 @@ async fn subscription_manager_broadcasts_events() {
 
 #[tokio::test]
 async fn webhook_server_starts_and_validates() {
-    let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
+    let (manager, _rx, _lrx) = SubscriptionManager::new("https://example.com/webhook".into());
     let manager = Arc::new(manager);
 
-    let addr = lag_api::webhook::start_webhook_server(0, manager)
+    let addr = trams_api::webhook::start_webhook_server(0, manager)
         .await
         .unwrap();
 
@@ -83,12 +83,12 @@ async fn webhook_server_starts_and_validates() {
 
 #[tokio::test]
 async fn webhook_server_accepts_notifications() {
-    let (manager, _rx) = SubscriptionManager::new("https://example.com/webhook".into());
+    let (manager, _rx, _lrx) = SubscriptionManager::new("https://example.com/webhook".into());
     let client_state = manager.client_state().to_string();
     let manager = Arc::new(manager);
     let mut event_rx = manager.subscribe_events();
 
-    let addr = lag_api::webhook::start_webhook_server(0, manager)
+    let addr = trams_api::webhook::start_webhook_server(0, manager)
         .await
         .unwrap();
 

@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use tracing::{debug, warn};
 
 use crate::auth::AuthManager;
-use crate::error::{LagError, Result};
+use crate::error::{TramsError, Result};
 use crate::models::GraphResponse;
 
 const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -72,7 +72,7 @@ impl GraphClient {
         } else {
             let body = resp.text().await.unwrap_or_default();
             debug!("POST {url} response body: {body}");
-            Err(LagError::GraphApi {
+            Err(TramsError::GraphApi {
                 status: status.as_u16(),
                 message: body,
             })
@@ -103,7 +103,7 @@ impl GraphClient {
         } else {
             let body = resp.text().await.unwrap_or_default();
             debug!("PATCH {url} response body: {body}");
-            Err(LagError::GraphApi {
+            Err(TramsError::GraphApi {
                 status: status.as_u16(),
                 message: body,
             })
@@ -124,7 +124,7 @@ impl GraphClient {
         } else {
             let body = resp.text().await.unwrap_or_default();
             debug!("DELETE {url} response body: {body}");
-            Err(LagError::GraphApi {
+            Err(TramsError::GraphApi {
                 status: status.as_u16(),
                 message: body,
             })
@@ -143,7 +143,7 @@ impl GraphClient {
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
             debug!("GET (bytes) {url} response body: {body}");
-            return Err(LagError::GraphApi {
+            return Err(TramsError::GraphApi {
                 status: status.as_u16(),
                 message: body,
             });
@@ -168,7 +168,7 @@ impl GraphClient {
 
             if !status.is_success() {
                 debug!("GET {url} response body: {body}");
-                return Err(LagError::GraphApi {
+                return Err(TramsError::GraphApi {
                     status: status.as_u16(),
                     message: body,
                 });
@@ -235,7 +235,7 @@ impl GraphClient {
 
             if !status.is_success() {
                 debug!("{method} {url} response body: {response_body}");
-                return Err(LagError::GraphApi {
+                return Err(TramsError::GraphApi {
                     status: status.as_u16(),
                     message: response_body,
                 });

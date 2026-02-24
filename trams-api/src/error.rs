@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-pub enum LagError {
+pub enum TramsError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -33,4 +33,4 @@ pub enum LagError {
     Other(String),
 }
 
-pub type Result<T> = std::result::Result<T, LagError>;
+pub type Result<T> = std::result::Result<T, TramsError>;

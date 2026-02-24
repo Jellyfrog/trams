@@ -4,27 +4,27 @@ WORKDIR /build
 
 # Cache dependencies by copying manifests first.
 COPY Cargo.toml Cargo.lock ./
-COPY lag-api/Cargo.toml lag-api/Cargo.toml
-COPY lag-tui/Cargo.toml lag-tui/Cargo.toml
+COPY trams-api/Cargo.toml trams-api/Cargo.toml
+COPY trams-tui/Cargo.toml trams-tui/Cargo.toml
 
 # Create dummy source files to build dependencies.
-RUN mkdir -p lag-api/src lag-tui/src \
-    && echo "pub fn lib() {}" > lag-api/src/lib.rs \
-    && echo "fn main() {}" > lag-tui/src/main.rs \
-    && cargo build --release -p lag-tui 2>/dev/null || true \
-    && rm -rf lag-api/src lag-tui/src
+RUN mkdir -p trams-api/src trams-tui/src \
+    && echo "pub fn lib() {}" > trams-api/src/lib.rs \
+    && echo "fn main() {}" > trams-tui/src/main.rs \
+    && cargo build --release -p trams-tui 2>/dev/null || true \
+    && rm -rf trams-api/src trams-tui/src
 
 # Copy actual source code.
-COPY lag-api/ lag-api/
-COPY lag-tui/ lag-tui/
+COPY trams-api/ trams-api/
+COPY trams-tui/ trams-tui/
 
 # Build release binary.
-RUN cargo build --release -p lag-tui
+RUN cargo build --release -p trams-tui
 
 # Runtime stage: distroless.
 FROM gcr.io/distroless/cc-debian12
 
-COPY --from=builder /build/target/release/lag-tui /lag-tui
+COPY --from=builder /build/target/release/trams /trams
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
-ENTRYPOINT ["/lag-tui"]
+ENTRYPOINT ["/trams"]

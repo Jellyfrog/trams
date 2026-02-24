@@ -1,5 +1,5 @@
 [workspace]
-members = ["lag-api", "lag-tui"]
+members = ["trams-api", "trams-tui"]
 resolver = "2"
 
 [workspace.package]
