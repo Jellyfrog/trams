@@ -6,7 +6,7 @@ use ratatui::Frame;
 
 use std::collections::HashMap;
 
-use crate::app::{App, AppMode, Focus, REACTION_TYPES};
+use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
@@ -73,13 +73,13 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 })
                 .unwrap_or_else(|| "Unknown".into());
 
-            let content = msg
+            let raw_content = msg
                 .body
                 .as_ref()
                 .and_then(|b| b.content.clone())
                 .unwrap_or_default();
 
-            let content = strip_html(&content);
+            let content = strip_html(&raw_content);
 
             let is_selected =
                 app.mode == AppMode::MessageSelect && app.selected_message == Some(*orig_idx);
@@ -150,6 +150,36 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
             let mut lines = vec![header_line, content_line];
 
+            // Render inline images/GIFs.
+            let img_srcs = extract_img_srcs(&raw_content);
+            for img_url in &img_srcs {
+                match app.image_cache.get(img_url.as_str()) {
+                    Some(CachedImage::Ready(img_lines)) => {
+                        for line in img_lines {
+                            lines.push(line.clone());
+                        }
+                    }
+                    Some(CachedImage::Loading) => {
+                        lines.push(Line::from(Span::styled(
+                            format!("{indent}  [loading image...]"),
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    }
+                    Some(CachedImage::Failed) => {
+                        lines.push(Line::from(Span::styled(
+                            format!("{indent}  [image failed to load]"),
+                            Style::default().fg(Color::Red),
+                        )));
+                    }
+                    None => {
+                        lines.push(Line::from(Span::styled(
+                            format!("{indent}  [GIF]"),
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    }
+                }
+            }
+
             // Render reactions if present.
             if !msg.reactions.is_empty() {
                 let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -216,6 +246,31 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     *state.offset_mut() = offset;
 
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// Extract image source URLs from HTML `<img>` tags.
+pub fn extract_img_srcs(html: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut search = html;
+    while let Some(img_pos) = search.find("<img ") {
+        let rest = &search[img_pos..];
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..tag_end];
+
+        if let Some(src_pos) = tag.find("src=\"") {
+            let val_start = src_pos + 5;
+            if let Some(val_end) = tag[val_start..].find('"') {
+                let url = &tag[val_start..val_start + val_end];
+                // Only include absolute URLs (skip relative hosted content refs).
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    urls.push(url.to_string());
+                }
+            }
+        }
+
+        search = &search[img_pos + 5..];
+    }
+    urls
 }
 
 /// Naive HTML tag stripping for message display.
