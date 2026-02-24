@@ -21,6 +21,8 @@ pub struct Config {
     pub sidebar_width: u16,
     /// Show newest messages at the bottom (like a chat app).
     pub newest_bottom: bool,
+    /// Enable inline image rendering (requires a terminal with image support).
+    pub enable_images: bool,
 }
 
 impl Default for Config {
@@ -33,6 +35,7 @@ impl Default for Config {
             log_level: "info".into(),
             sidebar_width: 24,
             newest_bottom: true,
+            enable_images: true,
         }
     }
 }
