@@ -6,6 +6,7 @@ use ratatui::Frame;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::StatefulImage;
 
+use chrono::Local;
 use std::collections::HashMap;
 
 use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
@@ -83,7 +84,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let timestamp = msg
                 .created_date_time
-                .map(|dt| dt.format("%H:%M").to_string())
+                .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
                 .unwrap_or_default();
 
             let sender = msg
@@ -196,6 +197,19 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             // Render inline images/GIFs.
             let img_srcs = extract_img_srcs(&raw_content);
             for img_url in &img_srcs {
+                if !app.enable_images {
+                    // Show a text placeholder with the filename.
+                    let name = img_url
+                        .rsplit('/')
+                        .next()
+                        .and_then(|s| s.split('?').next())
+                        .unwrap_or("image");
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("{indent}  ")),
+                        Span::styled(format!("[{name}]"), Style::default().fg(Color::Magenta)),
+                    ]));
+                    continue;
+                }
                 match app.image_cache.get(img_url.as_str()) {
                     Some(CachedImage::Ready {
                         img_width,

@@ -114,6 +114,7 @@ async fn run_app(
     let mut app = App::new();
     app.config_path = Config::config_path().display().to_string();
     app.newest_bottom = config.newest_bottom;
+    app.enable_images = config.enable_images;
     app.image_picker = Some(picker);
     app.load_read_state();
 
@@ -1313,6 +1314,9 @@ fn queue_image_fetches(
     _client: &GraphClient,
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
 ) {
+    if !app.enable_images {
+        return;
+    }
     let graph_client = match app.graph_client.as_ref() {
         Some(c) => c.clone(),
         None => return,

@@ -164,6 +164,7 @@ pub struct App {
 
     // Display settings.
     pub newest_bottom: bool,
+    pub enable_images: bool,
 
     // Image rendering.
     pub image_picker: Option<ratatui_image::picker::Picker>,
@@ -245,6 +246,7 @@ impl App {
             area_input: Rect::default(),
             graph_client: None,
             newest_bottom: true,
+            enable_images: true,
             image_picker: None,
             image_cache: HashMap::new(),
             config_path: String::new(),
