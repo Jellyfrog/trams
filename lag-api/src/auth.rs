@@ -8,7 +8,7 @@ use crate::error::{LagError, Result};
 use crate::models::{DeviceCodeResponse, TokenResponse};
 
 const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
-    ChannelMessage.Read.All ChannelMessage.Send Chat.ReadWrite \
+    ChannelMessage.Read.All ChannelMessage.ReadWrite ChannelMessage.Send Chat.ReadWrite \
     ChatMessage.Read ChatMessage.Send offline_access";
 
 /// Manages OAuth2 authentication with Microsoft Entra ID.
