@@ -1002,6 +1002,11 @@ async fn handle_webhook_notification(
             if let Some((notif_id, is_active)) = resolved {
                 if !is_active {
                     app.mark_unread(&notif_id);
+
+                    // Fire a desktop notification for background messages.
+                    let conv_name = conversation_name_by_id(app, &notif_id);
+                    send_desktop_notification(&conv_name);
+
                     return;
                 }
             }
@@ -1161,6 +1166,38 @@ fn queue_image_fetches(
             });
         }
     }
+}
+
+/// Look up a conversation's display name by its ID (channel_id or chat_id).
+fn conversation_name_by_id(app: &App, id: &str) -> String {
+    // Check channels.
+    for team_node in &app.teams {
+        for ch in &team_node.channels {
+            if ch.id == id {
+                return format!(
+                    "#{} - {}",
+                    ch.display_name.as_deref().unwrap_or("unknown"),
+                    team_node.team.display_name.as_deref().unwrap_or("unknown"),
+                );
+            }
+        }
+    }
+    // Check chats.
+    for chat in &app.chats {
+        if chat.id == id {
+            return chat.topic.clone().unwrap_or_else(|| "Chat".into());
+        }
+    }
+    "New message".into()
+}
+
+/// Send a desktop notification for a background message.
+fn send_desktop_notification(summary: &str) {
+    let _ = notify_rust::Notification::new()
+        .summary("Lag - Microsoft Teams")
+        .body(summary)
+        .timeout(5000)
+        .show();
 }
 
 async fn subscription_renewal_loop(
