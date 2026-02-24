@@ -123,11 +123,7 @@ impl GraphClient {
 
     /// Set a reaction on a message. `resource_path` is the full path to the message
     /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
-    pub async fn set_reaction(
-        &self,
-        resource_path: &str,
-        reaction_type: &str,
-    ) -> Result<()> {
+    pub async fn set_reaction(&self, resource_path: &str, reaction_type: &str) -> Result<()> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct ReactionBody {
@@ -144,11 +140,7 @@ impl GraphClient {
     }
 
     /// Remove a reaction from a message.
-    pub async fn unset_reaction(
-        &self,
-        resource_path: &str,
-        reaction_type: &str,
-    ) -> Result<()> {
+    pub async fn unset_reaction(&self, resource_path: &str, reaction_type: &str) -> Result<()> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct ReactionBody {
@@ -166,11 +158,7 @@ impl GraphClient {
 
     /// Edit a message. `resource_path` is the full path to the message
     /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
-    pub async fn edit_message(
-        &self,
-        resource_path: &str,
-        content: &str,
-    ) -> Result<()> {
+    pub async fn edit_message(&self, resource_path: &str, content: &str) -> Result<()> {
         let body = SendMessage {
             body: SendMessageBody {
                 content_type: "text",

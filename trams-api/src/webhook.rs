@@ -112,7 +112,9 @@ async fn handle_lifecycle(
                 if let (Some(ref lifecycle_event), Some(ref sub_id)) =
                     (notif.lifecycle_event, notif.subscription_id)
                 {
-                    state.subscription_manager.handle_lifecycle_event(lifecycle_event, sub_id);
+                    state
+                        .subscription_manager
+                        .handle_lifecycle_event(lifecycle_event, sub_id);
                 }
             }
         }

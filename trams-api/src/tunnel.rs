@@ -4,7 +4,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tracing::{debug, info, warn};
 
-use crate::error::{TramsError, Result};
+use crate::error::{Result, TramsError};
 
 /// Manages a trycloudflare tunnel process.
 pub struct CloudflareTunnel {

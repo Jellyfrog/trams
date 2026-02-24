@@ -4,7 +4,7 @@ use chrono::Utc;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-use crate::error::{TramsError, Result};
+use crate::error::{Result, TramsError};
 use crate::models::{DeviceCodeResponse, TokenResponse};
 
 const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
@@ -157,7 +157,10 @@ impl AuthManager {
                 return Ok(token.access_token.clone());
             }
 
-            token.refresh_token.clone().ok_or(TramsError::TokenExpired)?
+            token
+                .refresh_token
+                .clone()
+                .ok_or(TramsError::TokenExpired)?
         };
 
         let new_token = self.refresh_token(&refresh_needed).await?;

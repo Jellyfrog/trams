@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use trams_api::models::{Channel, Chat, Message, Team, User};
-use trams_api::GraphClient;
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
+use trams_api::models::{Channel, Chat, Message, Team, User};
+use trams_api::GraphClient;
 
 /// Cached image state for async loading.
 pub enum CachedImage {
@@ -556,11 +556,7 @@ impl App {
     /// If the message is a reply, returns its reply_to_id; otherwise returns its own id.
     pub fn resolve_parent_message_id(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
-        Some(
-            msg.reply_to_id
-                .clone()
-                .unwrap_or_else(|| msg.id.clone()),
-        )
+        Some(msg.reply_to_id.clone().unwrap_or_else(|| msg.id.clone()))
     }
 
     /// Toggle thread collapse for the message at the given index.
@@ -706,16 +702,16 @@ impl App {
     /// Get the plain text content of a message at the given index.
     pub fn message_text(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
-        msg.body
-            .as_ref()
-            .and_then(|b| b.content.clone())
+        msg.body.as_ref().and_then(|b| b.content.clone())
     }
 
     /// Check if the current user sent the message at the given index.
     pub fn is_own_message(&self, msg: &trams_api::models::Message) -> bool {
         if let (Some(user), Some(from)) = (&self.user, &msg.from) {
             if let Some(ref msg_user) = from.user {
-                if let (Some(ref user_id), Some(ref msg_user_id)) = (&Some(user.id.clone()), &msg_user.id) {
+                if let (Some(ref user_id), Some(ref msg_user_id)) =
+                    (&Some(user.id.clone()), &msg_user.id)
+                {
                     return user_id == msg_user_id;
                 }
             }

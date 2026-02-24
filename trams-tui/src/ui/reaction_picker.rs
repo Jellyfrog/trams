@@ -48,10 +48,7 @@ pub fn render(frame: &mut Frame, app: &App) {
             } else {
                 Style::default().fg(Color::White)
             };
-            vec![
-                Span::styled(format!(" {emoji} "), style),
-                Span::raw(" "),
-            ]
+            vec![Span::styled(format!(" {emoji} "), style), Span::raw(" ")]
         })
         .collect();
 
