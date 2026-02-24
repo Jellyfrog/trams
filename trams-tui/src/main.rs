@@ -17,8 +17,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::ExecutableCommand;
-use lag_api::models::ChangeNotification;
-use lag_api::{
+use trams_api::models::ChangeNotification;
+use trams_api::{
     AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
     SubscriptionTarget,
 };
@@ -34,7 +34,7 @@ use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
 
 #[derive(Parser)]
-#[command(name = "lag", about = "Terminal UI for Microsoft Teams")]
+#[command(name = "trams", about = "Terminal UI for Microsoft Teams")]
 struct Cli {
     /// Path to config file.
     #[arg(short, long)]
@@ -224,7 +224,7 @@ async fn post_auth_startup(
     let (sub_manager, event_rx, mut lifecycle_rx) = SubscriptionManager::new(notification_url);
     let sub_manager = Arc::new(sub_manager);
 
-    lag_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
+    trams_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
 
     // Load initial data.
     if let Err(e) = load_initial_data(app, &client).await {
@@ -332,7 +332,7 @@ async fn post_auth_startup(
     Ok(())
 }
 
-async fn load_initial_data(app: &mut App, client: &GraphClient) -> lag_api::Result<()> {
+async fn load_initial_data(app: &mut App, client: &GraphClient) -> trams_api::Result<()> {
     // Fetch user, teams, and chats in parallel.
     let (user_result, teams_result, chats_result) = tokio::join!(
         client.me(),
@@ -871,7 +871,7 @@ async fn switch_conversation(
     queue_image_fetches(app, client, img_tx);
 }
 
-async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {
+async fn send_message(app: &App, client: &GraphClient, content: &str) -> trams_api::Result<()> {
     match &app.active {
         ActiveConversation::Channel {
             team_id,
@@ -1315,7 +1315,7 @@ fn conversation_name_by_id(app: &App, id: &str) -> String {
 /// Send a desktop notification for a background message.
 fn send_desktop_notification(summary: &str) {
     let _ = notify_rust::Notification::new()
-        .summary("Lag - Microsoft Teams")
+        .summary("Trams - Microsoft Teams")
         .body(summary)
         .timeout(5000)
         .show();

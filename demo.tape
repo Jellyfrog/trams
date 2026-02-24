@@ -1,4 +1,4 @@
-# VHS tape for generating Lag demo screenshots / GIF.
+# VHS tape for generating Trams demo screenshots / GIF.
 # See: https://github.com/charmbracelet/vhs
 
 Output demo.gif
@@ -12,11 +12,11 @@ Set Theme "Dracula"
 Set Padding 20
 Set TypingSpeed 50ms
 
-# Build and start lag-tui in demo mode.
+# Build and start trams-tui in demo mode.
 # Since we can't authenticate in CI, we show the TUI with mock data.
-# This tape is for local use: cargo run -p lag-tui -- --config demo-config.toml
+# This tape is for local use: cargo run -p trams-tui -- --config demo-config.toml
 
-Type "cargo run -p lag-tui"
+Type "cargo run -p trams-tui --bin trams"
 Enter
 Sleep 3s
 
@@ -44,7 +44,7 @@ Screenshot demo-messages.png
 # Type a message.
 Type "i"
 Sleep 300ms
-Type "Hello from Lag!"
+Type "Hello from Trams!"
 Sleep 500ms
 Screenshot demo-input.png
 

@@ -4,7 +4,7 @@ use chrono::Utc;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-use crate::error::{LagError, Result};
+use crate::error::{TramsError, Result};
 use crate::models::{DeviceCodeResponse, TokenResponse};
 
 const GRAPH_SCOPES: &str = "User.Read Team.ReadBasic.All Channel.ReadBasic.All \
@@ -24,7 +24,7 @@ impl AuthManager {
     pub fn new(client_id: impl Into<String>, tenant_id: impl Into<String>) -> Self {
         let cache_path = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("lag")
+            .join("trams")
             .join("token.json");
 
         let tenant = tenant_id.into();
@@ -90,7 +90,7 @@ impl AuthManager {
 
         if !resp.status().is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(LagError::Auth(format!(
+            return Err(TramsError::Auth(format!(
                 "Device code request failed: {body}"
             )));
         }
@@ -106,7 +106,7 @@ impl AuthManager {
 
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return Err(LagError::Auth("Device code expired".into()));
+                return Err(TramsError::Auth("Device code expired".into()));
             }
 
             tokio::time::sleep(interval).await;
@@ -134,7 +134,7 @@ impl AuthManager {
             }
 
             let mut token: TokenResponse = serde_json::from_str(&body)
-                .map_err(|_| LagError::Auth(format!("Unexpected token response: {body}")))?;
+                .map_err(|_| TramsError::Auth(format!("Unexpected token response: {body}")))?;
 
             token.obtained_at = Utc::now();
             self.save_token(&token).await?;
@@ -150,14 +150,14 @@ impl AuthManager {
         let refresh_needed = {
             let guard = self.token.read().await;
             let Some(token) = guard.as_ref() else {
-                return Err(LagError::Auth("Not authenticated".into()));
+                return Err(TramsError::Auth("Not authenticated".into()));
             };
 
             if !token.is_expired() {
                 return Ok(token.access_token.clone());
             }
 
-            token.refresh_token.clone().ok_or(LagError::TokenExpired)?
+            token.refresh_token.clone().ok_or(TramsError::TokenExpired)?
         };
 
         let new_token = self.refresh_token(&refresh_needed).await?;
@@ -181,7 +181,7 @@ impl AuthManager {
 
         if !resp.status().is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(LagError::Auth(format!("Token refresh failed: {body}")));
+            return Err(TramsError::Auth(format!("Token refresh failed: {body}")));
         }
 
         let mut token: TokenResponse = resp.json().await?;
