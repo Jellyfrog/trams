@@ -482,7 +482,8 @@ async fn handle_action(
                 return;
             }
             if app.mode == AppMode::Input {
-                let text = app.take_input();
+                let raw_text = app.take_input();
+                let text = format_message(&raw_text);
                 if !text.is_empty() {
                     if let Some(ctx) = app.edit_context.take() {
                         match client.edit_message(&ctx.resource_path, &text).await {
@@ -1114,6 +1115,81 @@ fn strip_html_for_edit(input: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+}
+
+/// Convert markdown-style formatting to HTML for Teams messages.
+///
+/// Supports: `*bold*`, `_italic_`, `` `code` ``, and ` ```block``` `.
+fn format_message(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+
+    // Handle code blocks first (```...```).
+    let mut rest = input;
+    while let Some(start) = rest.find("```") {
+        result.push_str(&format_inline(&rest[..start]));
+        let after_open = &rest[start + 3..];
+        if let Some(end) = after_open.find("```") {
+            result.push_str("<pre>");
+            result.push_str(&after_open[..end]);
+            result.push_str("</pre>");
+            rest = &after_open[end + 3..];
+        } else {
+            // No closing ```, treat as literal.
+            result.push_str("```");
+            rest = after_open;
+        }
+    }
+    result.push_str(&format_inline(rest));
+
+    result
+}
+
+/// Apply inline formatting: `*bold*`, `_italic_`, `` `code` ``.
+fn format_inline(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        // Inline code: `...`
+        if chars[i] == '`' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '`') {
+                result.push_str("<code>");
+                result.extend(&chars[i + 1..i + 1 + end]);
+                result.push_str("</code>");
+                i += end + 2;
+                continue;
+            }
+        }
+        // Bold: *...*
+        if chars[i] == '*' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '*') {
+                if end > 0 {
+                    result.push_str("<b>");
+                    result.extend(&chars[i + 1..i + 1 + end]);
+                    result.push_str("</b>");
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        // Italic: _..._
+        if chars[i] == '_' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '_') {
+                if end > 0 {
+                    result.push_str("<i>");
+                    result.extend(&chars[i + 1..i + 1 + end]);
+                    result.push_str("</i>");
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        result.push(chars[i]);
+        i += 1;
+    }
+
+    result
 }
 
 /// Extract URLs from HTML or plain text content.
