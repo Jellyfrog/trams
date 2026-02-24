@@ -74,11 +74,42 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Build items and track image overlay positions.
     let mut overlays: Vec<ImageOverlay> = Vec::new();
+    let mut items: Vec<ListItem> = Vec::new();
+    // Map from visible message index to items index (accounting for date separators).
+    let mut msg_to_item: Vec<usize> = Vec::new();
+    let mut prev_date: Option<chrono::NaiveDate> = None;
+    let today = Local::now().date_naive();
+    let yesterday = today - chrono::Duration::days(1);
 
-    let items: Vec<ListItem> = visible
-        .iter()
-        .enumerate()
-        .map(|(vi, (orig_idx, msg, hidden_count))| {
+    for (vi, (orig_idx, msg, hidden_count)) in visible.iter().enumerate() {
+        // Insert date separator when the day changes.
+        if let Some(dt) = msg.created_date_time {
+            let msg_date = dt.with_timezone(&Local).date_naive();
+            if prev_date != Some(msg_date) {
+                let label = if msg_date == today {
+                    "Today".to_string()
+                } else if msg_date == yesterday {
+                    "Yesterday".to_string()
+                } else {
+                    msg_date.format("%A, %B %-d").to_string()
+                };
+                let sep_width = inner_width.saturating_sub(2) as usize;
+                let pad_total = sep_width.saturating_sub(label.len() + 2);
+                let pad_left = pad_total / 2;
+                let pad_right = pad_total - pad_left;
+                let separator =
+                    format!("{} {label} {}", "─".repeat(pad_left), "─".repeat(pad_right),);
+                items.push(ListItem::new(Line::from(Span::styled(
+                    separator,
+                    Style::default().fg(Color::DarkGray),
+                ))));
+                prev_date = Some(msg_date);
+            }
+        }
+
+        msg_to_item.push(items.len());
+
+        {
             let is_reply = msg.reply_to_id.is_some();
             let indent = if is_reply { "  " } else { "" };
 
@@ -235,7 +266,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                             url: img_url.clone(),
                             line_offset,
                             placeholder_rows: rows,
-                            visible_index: vi,
+                            visible_index: msg_to_item[vi],
                         });
                     }
                     Some(CachedImage::Loading) => {
@@ -318,10 +349,9 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 style = style.bg(Color::Rgb(40, 40, 60));
             }
 
-            let _ = vi; // used for indexing only
-            ListItem::new(lines).style(style)
-        })
-        .collect();
+            items.push(ListItem::new(lines).style(style));
+        }
+    }
 
     // Compute heights of each item (number of lines).
     let item_heights: Vec<usize> = items.iter().map(|item| item.height()).collect();
@@ -351,11 +381,12 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         items_offset += 1;
     }
 
-    // Map selected_message (original index) to visible index for the list state.
+    // Map selected_message (original index) to items index for the list state.
     let mut state = ListState::default();
     if let Some(selected) = app.selected_message {
-        let vis_idx = visible.iter().position(|(orig, _, _)| *orig == selected);
-        state.select(vis_idx);
+        if let Some(vi) = visible.iter().position(|(orig, _, _)| *orig == selected) {
+            state.select(Some(msg_to_item[vi]));
+        }
     }
 
     let list = List::new(items).block(block);
