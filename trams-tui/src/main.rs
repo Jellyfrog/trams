@@ -45,6 +45,11 @@ struct Cli {
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "warn")]
     log_level: String,
+
+    /// Dump messages from a channel or chat and exit (for debugging).
+    /// Format: "team_id:channel_id" for channels, or "chat_id" for chats.
+    #[arg(long)]
+    dump: Option<String>,
 }
 
 /// Result of background auth polling.
@@ -68,6 +73,11 @@ async fn main() -> anyhow::Result<()> {
     } else {
         Config::load()
     };
+
+    // --dump mode: fetch messages and print debug info, then exit.
+    if let Some(ref target) = cli.dump {
+        return dump_messages(&config, target).await;
+    }
 
     // Initialize terminal first — before any auth checks.
     enable_raw_mode()?;
@@ -1374,4 +1384,66 @@ async fn subscription_renewal_loop(
             error!("Subscription renewal failed: {e}");
         }
     }
+}
+
+/// Fetch messages from a channel or chat and dump debug info to stdout.
+async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
+    let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
+    if !auth.load_cached_token().await? {
+        anyhow::bail!("No cached token. Run trams normally first to authenticate.");
+    }
+    let client = GraphClient::new(auth);
+
+    let messages = if let Some((team_id, channel_id)) = target.split_once(':') {
+        println!("Fetching channel messages: team={team_id} channel={channel_id}");
+        client.list_channel_messages(team_id, channel_id).await?
+    } else {
+        println!("Fetching chat messages: chat={target}");
+        client.list_chat_messages(target).await?
+    };
+
+    println!("Got {} messages\n", messages.len());
+
+    for (i, msg) in messages.iter().enumerate() {
+        let sender = msg
+            .from
+            .as_ref()
+            .and_then(|f| {
+                f.user
+                    .as_ref()
+                    .and_then(|u| u.display_name.clone())
+                    .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
+            })
+            .unwrap_or_else(|| "?".into());
+        let body = msg
+            .body
+            .as_ref()
+            .and_then(|b| b.content.as_deref())
+            .unwrap_or("")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let subject = msg
+            .subject
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(40)
+            .collect::<String>();
+
+        println!("[{i}] id={}", msg.id);
+        println!("    sender: {sender}");
+        if !subject.is_empty() {
+            println!("    subject: {subject}");
+        }
+        println!("    body: {body}");
+        println!(
+            "    reactions ({}): {:?}",
+            msg.reactions.len(),
+            msg.reactions
+        );
+        println!();
+    }
+
+    Ok(())
 }
