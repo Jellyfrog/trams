@@ -48,7 +48,10 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let visible = app.visible_messages();
+    let mut visible = app.visible_messages();
+    if app.newest_bottom {
+        visible.reverse();
+    }
 
     let items: Vec<ListItem> = visible
         .iter()
@@ -226,8 +229,14 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
     let visible_height = area.height.saturating_sub(2) as usize;
     let total = items.len();
+    let max_offset = total.saturating_sub(visible_height);
     let offset = if total > visible_height {
-        total.saturating_sub(visible_height).min(app.message_scroll)
+        if app.newest_bottom {
+            // message_scroll=0 pins to bottom (newest visible).
+            max_offset.saturating_sub(app.message_scroll)
+        } else {
+            max_offset.min(app.message_scroll)
+        }
     } else {
         0
     };
