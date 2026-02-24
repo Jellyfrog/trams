@@ -285,15 +285,24 @@ impl App {
         if !self.chats.is_empty() {
             self.sidebar_items.push(SidebarItem::ChatSection);
 
+            let current_user_id = self.user.as_ref().map(|u| u.id.as_str());
+
             for (ci, chat) in self.chats.iter().enumerate() {
                 let name = chat
                     .topic
                     .clone()
                     .or_else(|| {
-                        // Use member names for unnamed chats.
+                        // Use member names for unnamed chats, excluding the current user.
                         let names: Vec<_> = chat
                             .members
                             .iter()
+                            .filter(|m| {
+                                // Filter out the current user.
+                                match (current_user_id, m.user_id.as_deref()) {
+                                    (Some(uid), Some(mid)) => uid != mid,
+                                    _ => true,
+                                }
+                            })
                             .filter_map(|m| m.display_name.clone())
                             .collect();
                         if names.is_empty() {
