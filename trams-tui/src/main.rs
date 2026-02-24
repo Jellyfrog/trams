@@ -25,7 +25,7 @@ use trams_api::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::broadcast;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 use crate::app::{ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode, REACTION_TYPES};
 use crate::ui::messages::extract_img_srcs;
@@ -82,10 +82,14 @@ async fn main() -> anyhow::Result<()> {
     // Run the app; always clean up terminal on exit.
     let result = run_app(&mut terminal, config, picker).await;
 
+    // Disable mouse capture first, then drain any pending input events
+    // before leaving raw mode to prevent escape codes leaking to the shell.
+    io::stdout().execute(DisableMouseCapture)?;
+    while crossterm::event::poll(std::time::Duration::from_millis(10))? {
+        let _ = crossterm::event::read();
+    }
     disable_raw_mode()?;
-    io::stdout()
-        .execute(DisableMouseCapture)?
-        .execute(LeaveAlternateScreen)?;
+    io::stdout().execute(LeaveAlternateScreen)?;
 
     result
 }
@@ -821,7 +825,11 @@ async fn switch_conversation(
             channel_id,
         } => {
             match client.list_channel_messages(team_id, channel_id).await {
-                Ok(msgs) => app.messages = msgs,
+                Ok(msgs) => {
+                    let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
+                    debug!("Loaded {} channel messages, {with_reactions} with reactions", msgs.len());
+                    app.messages = msgs;
+                }
                 Err(e) => {
                     app.status_message = Some(format!("Failed to load messages: {e}"));
                 }
@@ -843,7 +851,11 @@ async fn switch_conversation(
         }
         ActiveConversation::Chat { chat_id } => {
             match client.list_chat_messages(chat_id).await {
-                Ok(msgs) => app.messages = msgs,
+                Ok(msgs) => {
+                    let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
+                    debug!("Loaded {} chat messages, {with_reactions} with reactions", msgs.len());
+                    app.messages = msgs;
+                }
                 Err(e) => {
                     app.status_message = Some(format!("Failed to load messages: {e}"));
                 }
@@ -1070,9 +1082,11 @@ async fn handle_webhook_notification(
             }
         }
         ActiveConversation::Chat { chat_id } => {
-            if let Ok(msgs) = client.list_chat_messages(chat_id).await {
+            let chat_id = chat_id.clone();
+            if let Ok(msgs) = client.list_chat_messages(&chat_id).await {
                 app.messages = msgs;
             }
+            app.bump_chat(&chat_id);
         }
         ActiveConversation::None => {}
     }

@@ -155,6 +155,24 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 ),
             ]);
 
+            // Show subject (topic) for channel posts that have one.
+            let subject_line = msg.subject.as_deref().and_then(|s| {
+                let s = s.trim();
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(Line::from(vec![
+                        Span::raw(format!("{indent}  ")),
+                        Span::styled(
+                            s.to_string(),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]))
+                }
+            });
+
             let mut content_spans = vec![
                 Span::raw(format!("{indent}  ")),
                 Span::raw(content),
@@ -171,7 +189,11 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let content_line = Line::from(content_spans);
 
-            let mut lines = vec![header_line, content_line];
+            let mut lines = vec![header_line];
+            if let Some(subj) = subject_line {
+                lines.push(subj);
+            }
+            lines.push(content_line);
 
             // Render inline images/GIFs.
             let img_srcs = extract_img_srcs(&raw_content);
@@ -298,6 +320,18 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         0
     };
 
+    // Convert line-based offset to item-based offset for the List widget,
+    // and track the actual number of lines consumed for overlay positioning.
+    let mut items_offset = 0;
+    let mut lines_scrolled = 0;
+    for &h in &item_heights {
+        if lines_scrolled + h > offset {
+            break;
+        }
+        lines_scrolled += h;
+        items_offset += 1;
+    }
+
     // Map selected_message (original index) to visible index for the list state.
     let mut state = ListState::default();
     if let Some(selected) = app.selected_message {
@@ -309,7 +343,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let list = List::new(items).block(block);
 
-    *state.offset_mut() = offset;
+    *state.offset_mut() = items_offset;
 
     frame.render_stateful_widget(list, area, &mut state);
 
@@ -323,11 +357,11 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             let lines_before_item: usize = item_heights[..overlay.visible_index].iter().sum();
             let abs_line_offset = lines_before_item + overlay.line_offset;
 
-            // Apply scroll offset.
-            if abs_line_offset < offset {
+            // Apply scroll offset (use actual lines scrolled, not the line-based offset).
+            if abs_line_offset < lines_scrolled {
                 continue; // scrolled past
             }
-            let screen_y = abs_line_offset - offset;
+            let screen_y = abs_line_offset - lines_scrolled;
             if screen_y >= visible_height {
                 continue; // below visible area
             }
