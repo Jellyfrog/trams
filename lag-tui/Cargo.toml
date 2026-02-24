@@ -24,3 +24,4 @@ dirs = "6"
 base64 = "0.22"
 image = { workspace = true }
 ratatui-image = { workspace = true }
+notify-rust = "4"
