@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod debug;
 pub mod help;
 pub mod image;
 pub mod input;

@@ -38,6 +38,7 @@ pub enum AppMode {
     MessageSelect,
     ReactionPicker,
     Help,
+    Debug,
 }
 
 /// Context for replying to a thread.
@@ -151,7 +152,10 @@ pub struct App {
     pub event_count: usize,
     pub total_messages_sent: usize,
 
-    // Help mode: remember previous mode to restore on close.
+    // Debug overlay data.
+    pub debug_lines: Vec<String>,
+
+    // Help/Debug mode: remember previous mode to restore on close.
     pub previous_mode: Option<AppMode>,
 
     // Layout areas for mouse hit-testing.
@@ -240,6 +244,7 @@ impl App {
             last_event_time: None,
             event_count: 0,
             total_messages_sent: 0,
+            debug_lines: Vec::new(),
             previous_mode: None,
             area_sidebar: Rect::default(),
             area_messages: Rect::default(),

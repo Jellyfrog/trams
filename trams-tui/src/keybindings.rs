@@ -56,6 +56,8 @@ pub enum Action {
     PageDown,
     /// Toggle help overlay.
     Help,
+    /// Toggle debug overlay.
+    Debug,
     /// Edit the selected message.
     EditMessage,
     /// Delete the selected message.
@@ -87,6 +89,9 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('h') {
         return Action::Help;
     }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+        return Action::Debug;
+    }
 
     match mode {
         AppMode::Setup => Action::Quit, // any key exits
@@ -102,7 +107,7 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
         AppMode::ReactionPicker => resolve_reaction_picker(key),
-        AppMode::Help => resolve_help(key),
+        AppMode::Help | AppMode::Debug => resolve_help(key),
     }
 }
 

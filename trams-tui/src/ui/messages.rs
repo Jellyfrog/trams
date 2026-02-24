@@ -206,24 +206,35 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
             });
 
-            let mut content_spans = vec![Span::raw(format!("{indent}  ")), Span::raw(content)];
-
-            if let Some(count) = hidden_count {
-                content_spans.push(Span::styled(
-                    format!(" (+{count} more)"),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::ITALIC),
-                ));
-            }
-
-            let content_line = Line::from(content_spans);
-
             let mut lines = vec![header_line];
             if let Some(subj) = subject_line {
                 lines.push(subj);
             }
-            lines.push(content_line);
+
+            // Split content by newlines into separate lines.
+            let content_lines: Vec<&str> = content.split('\n').collect();
+            for (li, line_text) in content_lines.iter().enumerate() {
+                let trimmed = line_text.trim();
+                if trimmed.is_empty() && li > 0 {
+                    continue; // skip empty lines between items
+                }
+                let mut spans = vec![
+                    Span::raw(format!("{indent}  ")),
+                    Span::raw(trimmed.to_string()),
+                ];
+                // Append hidden count to the last content line.
+                if li == content_lines.len() - 1 {
+                    if let Some(count) = hidden_count {
+                        spans.push(Span::styled(
+                            format!(" (+{count} more)"),
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::ITALIC),
+                        ));
+                    }
+                }
+                lines.push(Line::from(spans));
+            }
 
             // Render inline images/GIFs.
             let img_srcs = extract_img_srcs(&raw_content);
@@ -479,7 +490,20 @@ fn strip_html(input: &str) -> String {
                 }
                 tag.push(tc);
             }
-            // Extract alt="..." if present.
+            let tag_lower = tag.to_lowercase();
+            let tag_name = tag_lower.split_whitespace().next().unwrap_or("");
+            // Convert block-level tags to text equivalents.
+            match tag_name {
+                "br" | "br/" => out.push('\n'),
+                "li" => out.push_str("\n• "),
+                "p" | "/p" | "/div" | "/ul" | "/ol" => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+            // Extract alt="..." if present (e.g. emoji).
             if let Some(alt_start) = tag.find("alt=\"") {
                 let val_start = alt_start + 5;
                 if let Some(val_end) = tag[val_start..].find('"') {
