@@ -92,6 +92,7 @@ Go to **API permissions → Add a permission → Microsoft Graph → Delegated p
 | `Team.ReadBasic.All` | List joined teams |
 | `Channel.ReadBasic.All` | List channels in those teams |
 | `ChannelMessage.Read.All` | Read channel messages |
+| `ChannelMessage.ReadWrite` | Edit and delete channel messages |
 | `ChannelMessage.Send` | Send channel messages |
 | `Chat.ReadWrite` | List and manage chats |
 | `ChatMessage.Read` | Read chat messages |
