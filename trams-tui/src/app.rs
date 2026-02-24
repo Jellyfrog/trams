@@ -311,7 +311,11 @@ impl App {
                             .filter_map(|m| m.display_name.clone())
                             .collect();
                         if names.is_empty() {
-                            None
+                            // Solo chat — show the user's own name like Teams does.
+                            self.user
+                                .as_ref()
+                                .and_then(|u| u.display_name.clone())
+                                .map(|name| format!("{name} (You)"))
                         } else {
                             Some(names.join(", "))
                         }
