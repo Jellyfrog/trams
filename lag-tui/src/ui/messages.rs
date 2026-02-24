@@ -26,7 +26,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
     let title = if app.mode == AppMode::MessageSelect {
-        " SELECT: r=reply  e=edit  d=del  y=yank  o=url  E=emoji  c=collapse  Esc=exit ".to_string()
+        " SELECT: r=reply  e=edit  d=del  y=yank  o=url  a=attach  E=emoji  c=collapse  Esc=exit ".to_string()
     } else {
         format!(" {} ", app.active_name())
     };
@@ -222,6 +222,19 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                             Style::default().fg(Color::DarkGray),
                         )));
                     }
+                }
+            }
+
+            // Render attachments if present.
+            for att in &msg.attachments {
+                if let Some(ref name) = att.name {
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("{indent}  ")),
+                        Span::styled(
+                            format!("[@ {name}]"),
+                            Style::default().fg(Color::Magenta),
+                        ),
+                    ]));
                 }
             }
 
