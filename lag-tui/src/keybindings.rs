@@ -87,6 +87,14 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
     }
 
     match mode {
+        AppMode::Setup => Action::Quit, // any key exits
+        AppMode::Authenticating => {
+            if key.code == KeyCode::Esc {
+                Action::Quit
+            } else {
+                Action::None
+            }
+        }
         AppMode::Normal => resolve_normal(key),
         AppMode::Input => resolve_input(key, input_mode),
         AppMode::ChannelSwitcher => resolve_switcher(key),

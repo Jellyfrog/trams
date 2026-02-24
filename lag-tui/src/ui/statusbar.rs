@@ -10,11 +10,15 @@ use crate::app::{App, AppMode};
 
 /// Render the top header bar.
 pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
-    let user_info = app
-        .user
-        .as_ref()
-        .and_then(|u| u.user_principal_name.clone())
-        .unwrap_or_else(|| "Not logged in".into());
+    let user_info = match app.mode {
+        AppMode::Setup => "Not configured".to_string(),
+        AppMode::Authenticating => "Authenticating...".to_string(),
+        _ => app
+            .user
+            .as_ref()
+            .and_then(|u| u.user_principal_name.clone())
+            .unwrap_or_else(|| "Not logged in".into()),
+    };
 
     let status_indicator = if app.connected {
         Span::styled("Connected", Style::default().fg(Color::Green))
@@ -78,6 +82,8 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 /// Render the bottom status bar.
 pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     let mode_text = match app.mode {
+        AppMode::Setup => "SETUP",
+        AppMode::Authenticating => "AUTH",
         AppMode::Normal => "NORMAL",
         AppMode::Input => "INSERT",
         AppMode::ChannelSwitcher => "SWITCH",
@@ -87,6 +93,8 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let mode_color = match app.mode {
+        AppMode::Setup => Color::Red,
+        AppMode::Authenticating => Color::Yellow,
         AppMode::Normal => Color::Blue,
         AppMode::Input => Color::Green,
         AppMode::ChannelSwitcher => Color::Yellow,
@@ -96,6 +104,8 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let default_hint = match app.mode {
+        AppMode::Setup => "Press any key to exit and configure",
+        AppMode::Authenticating => "Waiting for browser authorization... Esc: cancel",
         AppMode::MessageSelect => "r: reply | e: edit | d: del | y: yank | o: url | E: emoji | c: collapse | Esc: exit",
         AppMode::ReactionPicker => "\u{2190}/\u{2192}: choose | Enter: confirm | Esc: cancel",
         _ => "Ctrl+H: help | Ctrl+Q: quit | Tab: focus | i: input | Ctrl+S: select msg",

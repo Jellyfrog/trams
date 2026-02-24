@@ -27,7 +27,7 @@ impl SubscriptionTarget {
 
     fn change_type(&self) -> &str {
         match self {
-            Self::ChannelMessages { .. } => "created",
+            Self::ChannelMessages { .. } => "created,updated",
             Self::UserChats => "created,updated,deleted",
         }
     }

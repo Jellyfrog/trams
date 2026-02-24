@@ -43,6 +43,12 @@ struct Cli {
     log_level: String,
 }
 
+/// Result of background auth polling.
+enum AuthResult {
+    Success,
+    Error(String),
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -59,29 +65,138 @@ async fn main() -> anyhow::Result<()> {
         Config::load()
     };
 
-    // Validate config.
+    // Initialize terminal first — before any auth checks.
+    enable_raw_mode()?;
+    io::stdout()
+        .execute(EnterAlternateScreen)?
+        .execute(EnableMouseCapture)?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+
+    // Run the app; always clean up terminal on exit.
+    let result = run_app(&mut terminal, config).await;
+
+    disable_raw_mode()?;
+    io::stdout()
+        .execute(DisableMouseCapture)?
+        .execute(LeaveAlternateScreen)?;
+
+    result
+}
+
+async fn run_app(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    config: Config,
+) -> anyhow::Result<()> {
+    let mut app = App::new();
+    app.config_path = Config::config_path().display().to_string();
+
+    // If client_id is empty, show Setup popup and exit on any key.
     if config.client_id.is_empty() {
-        anyhow::bail!(
-            "client_id is required.\n\n\
-             Register an app in the Azure portal and add your client_id to:\n  \
-             {}\n\n\
-             Example:\n  \
-             client_id = \"your-app-client-id\"",
-            Config::config_path().display()
-        );
+        app.mode = AppMode::Setup;
+        let event_handler = EventHandler::new(Duration::from_millis(100));
+
+        while app.running {
+            terminal.draw(|frame| ui::render(frame, &mut app))?;
+
+            match event_handler.next()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    let action = resolve(key, &app.mode, &app.input_mode);
+                    if action == Action::Quit {
+                        app.running = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        return Ok(());
     }
 
-    // Authenticate.
+    // client_id is set — try cached token.
     let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
     let cached = auth.load_cached_token().await?;
 
-    if !cached {
+    if cached {
+        // Cached token is valid — go straight to normal mode.
+        let client = Arc::new(GraphClient::new(auth));
+        post_auth_startup(terminal, &mut app, client, &config).await?;
+    } else {
+        // No cached token — start device code flow and show auth popup.
         let dc = auth.start_device_code_flow().await?;
-        eprintln!("{}", dc.message);
-        auth.poll_for_token(&dc).await?;
+
+        app.mode = AppMode::Authenticating;
+        app.auth_verification_uri = Some(dc.verification_uri.clone());
+        app.auth_user_code = Some(dc.user_code.clone());
+        app.auth_message = Some(dc.message.clone());
+
+        // Spawn background auth polling task.
+        let (auth_tx, mut auth_rx) = tokio::sync::mpsc::channel::<AuthResult>(1);
+        let auth_clone = auth.clone();
+        tokio::spawn(async move {
+            match auth_clone.poll_for_token(&dc).await {
+                Ok(()) => { let _ = auth_tx.send(AuthResult::Success).await; }
+                Err(e) => { let _ = auth_tx.send(AuthResult::Error(e.to_string())).await; }
+            }
+        });
+
+        // Auth event loop — wait for background polling to complete.
+        let event_handler = EventHandler::new(Duration::from_millis(100));
+
+        while app.running {
+            terminal.draw(|frame| ui::render(frame, &mut app))?;
+
+            // Check for auth completion (non-blocking).
+            match auth_rx.try_recv() {
+                Ok(AuthResult::Success) => {
+                    // Auth succeeded — transition to normal mode.
+                    let client = Arc::new(GraphClient::new(auth));
+                    post_auth_startup(terminal, &mut app, client, &config).await?;
+                    return Ok(());
+                }
+                Ok(AuthResult::Error(e)) => {
+                    app.auth_error = Some(e);
+                    // Stay in auth mode so user can see the error and quit.
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    // Poller died unexpectedly.
+                    app.auth_error = Some("Auth process terminated unexpectedly".into());
+                }
+            }
+
+            match event_handler.next()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    let action = resolve(key, &app.mode, &app.input_mode);
+                    if action == Action::Quit {
+                        app.running = false;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
-    let client = Arc::new(GraphClient::new(auth));
+    Ok(())
+}
+
+/// After authentication succeeds, set up the Graph client, load data,
+/// start webhooks, and run the normal event loop.
+async fn post_auth_startup(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    client: Arc<GraphClient>,
+    config: &Config,
+) -> anyhow::Result<()> {
+    app.mode = AppMode::Normal;
+    app.graph_client = Some(client.clone());
+    app.connected = true;
+
+    // Clear auth state.
+    app.auth_message = None;
+    app.auth_user_code = None;
+    app.auth_verification_uri = None;
+    app.auth_error = None;
 
     // Start webhook infrastructure.
     let webhook_port = config.webhook_port;
@@ -101,25 +216,13 @@ async fn main() -> anyhow::Result<()> {
 
     lag_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
 
-    // Initialize terminal.
-    enable_raw_mode()?;
-    io::stdout()
-        .execute(EnterAlternateScreen)?
-        .execute(EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend)?;
-
-    let mut app = App::new();
-    app.graph_client = Some(client.clone());
-    app.connected = true;
-
     // Load initial data.
-    if let Err(e) = load_initial_data(&mut app, &client).await {
+    if let Err(e) = load_initial_data(app, &client).await {
         app.status_message = Some(format!("Failed to load data: {e}"));
         error!("Failed to load initial data: {e}");
     }
 
-    // Subscribe to user-level chat notifications (covers all chats at once).
+    // Subscribe to user-level chat notifications.
     {
         let sub_mgr = sub_manager.clone();
         let sub_client = client.clone();
@@ -145,20 +248,20 @@ async fn main() -> anyhow::Result<()> {
     let event_handler = EventHandler::new(Duration::from_millis(100));
 
     while app.running {
-        terminal.draw(|frame| ui::render(frame, &mut app))?;
+        terminal.draw(|frame| ui::render(frame, app))?;
 
         // Check for webhook notifications (non-blocking).
         while let Ok(notification) = notify_rx.try_recv() {
-            handle_webhook_notification(&mut app, &client, &sub_manager, &notification).await;
+            handle_webhook_notification(app, &client, &sub_manager, &notification).await;
         }
 
         match event_handler.next()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let action = resolve(key, &app.mode, &app.input_mode);
-                handle_action(&mut app, &client, &sub_manager, &mut terminal, action).await;
+                handle_action(app, &client, &sub_manager, terminal, action).await;
             }
             Event::Mouse(mouse) => {
-                handle_mouse(&mut app, &client, &sub_manager, &mut terminal, mouse).await;
+                handle_mouse(app, &client, &sub_manager, terminal, mouse).await;
             }
             Event::Resize(_, _) => {} // ratatui handles resize
             _ => {}
@@ -168,11 +271,6 @@ async fn main() -> anyhow::Result<()> {
     // Cleanup.
     info!("Shutting down...");
     sub_manager.unsubscribe_all(&client).await;
-
-    disable_raw_mode()?;
-    io::stdout()
-        .execute(DisableMouseCapture)?
-        .execute(LeaveAlternateScreen)?;
 
     Ok(())
 }
@@ -272,7 +370,7 @@ async fn handle_action(
         Action::Select => {
             if app.mode == AppMode::ReactionPicker {
                 if let Some(msg_idx) = app.reaction_target.take() {
-                    let (_, api_type) = REACTION_TYPES[app.reaction_index];
+                    let (emoji, _) = REACTION_TYPES[app.reaction_index];
                     let resource_path = match &app.active {
                         ActiveConversation::Channel {
                             team_id,
@@ -294,7 +392,7 @@ async fn handle_action(
                     };
 
                     if !resource_path.is_empty() {
-                        if let Err(e) = client.set_reaction(&resource_path, api_type).await {
+                        if let Err(e) = client.set_reaction(&resource_path, emoji).await {
                             app.status_message = Some(format!("Reaction failed: {e}"));
                         }
                     }
@@ -330,7 +428,7 @@ async fn handle_action(
             AppMode::Help => {
                 app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
             }
-            AppMode::Normal => {}
+            AppMode::Normal | AppMode::Setup | AppMode::Authenticating => {}
         },
         Action::SendMessage => {
             if app.mode == AppMode::Normal {
@@ -623,7 +721,6 @@ async fn switch_conversation(
 
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
-    // Note: app is already &mut App here so this works with the new signature.
 
     match &app.active {
         ActiveConversation::Channel {
