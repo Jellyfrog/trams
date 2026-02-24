@@ -10,6 +10,8 @@ use crate::models::{ChangeNotification, Subscription};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
     ChannelMessages { team_id: String, channel_id: String },
+    /// Per-chat subscription for messages in a specific chat.
+    ChatMessages { chat_id: String },
     /// User-level subscription for all chats the authenticated user is part of.
     UserChats,
 }
@@ -21,13 +23,14 @@ impl SubscriptionTarget {
                 team_id,
                 channel_id,
             } => format!("/teams/{team_id}/channels/{channel_id}/messages"),
+            Self::ChatMessages { chat_id } => format!("/chats/{chat_id}/messages"),
             Self::UserChats => "/me/chats".to_string(),
         }
     }
 
     fn change_type(&self) -> &str {
         match self {
-            Self::ChannelMessages { .. } => "created,updated",
+            Self::ChannelMessages { .. } | Self::ChatMessages { .. } => "created,updated",
             Self::UserChats => "created,updated,deleted",
         }
     }
@@ -36,6 +39,8 @@ impl SubscriptionTarget {
         match self {
             // Max for chatMessage basic notifications is 4320 min (3 days).
             Self::ChannelMessages { .. } => Duration::hours(3),
+            // Per-chat message subscriptions also max at 60 min.
+            Self::ChatMessages { .. } => Duration::minutes(55),
             // Max for chat resources is 60 minutes.
             Self::UserChats => Duration::minutes(55),
         }
@@ -67,7 +72,17 @@ impl SubscriptionManager {
     }
 
     /// Subscribe to change notifications for a target resource.
+    /// Skips if a subscription for this target already exists.
     pub async fn subscribe(&self, client: &GraphClient, target: SubscriptionTarget) -> Result<()> {
+        // Check for existing subscription to avoid duplicates.
+        {
+            let subs = self.active.read().await;
+            if subs.iter().any(|(t, _)| t == &target) {
+                debug!("Subscription already exists for {}, skipping", target.resource());
+                return Ok(());
+            }
+        }
+
         let expiration = target.expiration_duration();
 
         // lifecycleNotificationUrl is required when expiration > 1 hour.

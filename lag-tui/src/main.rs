@@ -797,7 +797,18 @@ async fn switch_conversation(
                 }
             }
             app.loading = false;
-            // Chat notifications are handled by the user-level /me/chats subscription.
+
+            // Subscribe to per-chat messages for reliable notifications.
+            let target = SubscriptionTarget::ChatMessages {
+                chat_id: chat_id.clone(),
+            };
+            let sub_client = app.graph_client.as_ref().unwrap().clone();
+            let sub_mgr = Arc::clone(sub_manager);
+            tokio::spawn(async move {
+                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
+                    info!("Failed to subscribe to chat messages: {e}");
+                }
+            });
         }
         ActiveConversation::None => {
             app.loading = false;
@@ -958,6 +969,14 @@ async fn handle_webhook_notification(
                         if active_ch == channel_id
                     );
                     Some((channel_id.clone(), active))
+                }
+                SubscriptionTarget::ChatMessages { chat_id } => {
+                    let active = matches!(
+                        &app.active,
+                        ActiveConversation::Chat { chat_id: active_ch }
+                        if active_ch == chat_id
+                    );
+                    Some((chat_id.clone(), active))
                 }
                 SubscriptionTarget::UserChats => {
                     // Extract the chat_id from the notification's resourceData.
