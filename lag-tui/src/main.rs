@@ -99,6 +99,7 @@ async fn run_app(
     app.config_path = Config::config_path().display().to_string();
     app.newest_bottom = config.newest_bottom;
     app.image_picker = Some(picker);
+    app.load_read_state();
 
     // If client_id is empty, show Setup popup and exit on any key.
     if config.client_id.is_empty() {
@@ -312,6 +313,17 @@ async fn post_auth_startup(
             _ => {}
         }
     }
+
+    // Save read state for the current conversation before exiting.
+    let active_id = match &app.active {
+        ActiveConversation::Channel { channel_id, .. } => Some(channel_id.clone()),
+        ActiveConversation::Chat { chat_id } => Some(chat_id.clone()),
+        ActiveConversation::None => None,
+    };
+    if let Some(id) = active_id {
+        app.update_last_read(&id);
+    }
+    app.save_read_state();
 
     // Cleanup.
     info!("Shutting down...");
@@ -777,6 +789,16 @@ async fn switch_conversation(
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     conversation: ActiveConversation,
 ) {
+    // Save read state for the conversation we're leaving.
+    let leaving_id = match &app.active {
+        ActiveConversation::Channel { channel_id, .. } => Some(channel_id.clone()),
+        ActiveConversation::Chat { chat_id } => Some(chat_id.clone()),
+        ActiveConversation::None => None,
+    };
+    if let Some(id) = leaving_id {
+        app.update_last_read(&id);
+    }
+
     // Clear unread for the conversation we're switching to.
     match &conversation {
         ActiveConversation::Channel { channel_id, .. } => app.clear_unread(channel_id),

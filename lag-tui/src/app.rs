@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -142,6 +143,9 @@ pub struct App {
     // Unread tracking (conversation id -> unread count).
     pub unread: HashMap<String, usize>,
 
+    // Last-read timestamps per conversation for persistent read state.
+    pub last_read: HashMap<String, DateTime<Utc>>,
+
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
     pub event_count: usize,
@@ -231,6 +235,7 @@ impl App {
             reaction_target: None,
             reaction_index: 0,
             unread: HashMap::new(),
+            last_read: HashMap::new(),
             last_event_time: None,
             event_count: 0,
             total_messages_sent: 0,
@@ -721,6 +726,48 @@ impl App {
                 chat_id: chat_id.clone(),
             }),
             _ => None,
+        }
+    }
+
+    /// Update the last-read timestamp for a conversation to the latest message time.
+    pub fn update_last_read(&mut self, conversation_id: &str) {
+        let latest = self
+            .messages
+            .iter()
+            .filter_map(|m| m.created_date_time)
+            .max();
+        if let Some(ts) = latest {
+            self.last_read.insert(conversation_id.to_string(), ts);
+        }
+    }
+
+    /// Get the path for persisting read state.
+    fn read_state_path() -> Option<PathBuf> {
+        dirs::cache_dir().map(|d| d.join("lag").join("read_state.json"))
+    }
+
+    /// Load persisted read state from disk.
+    pub fn load_read_state(&mut self) {
+        let Some(path) = Self::read_state_path() else {
+            return;
+        };
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            if let Ok(state) = serde_json::from_str::<HashMap<String, DateTime<Utc>>>(&data) {
+                self.last_read = state;
+            }
+        }
+    }
+
+    /// Persist read state to disk.
+    pub fn save_read_state(&self) {
+        let Some(path) = Self::read_state_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(data) = serde_json::to_string(&self.last_read) {
+            let _ = std::fs::write(&path, data);
         }
     }
 }
