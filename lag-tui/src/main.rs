@@ -91,6 +91,7 @@ async fn run_app(
 ) -> anyhow::Result<()> {
     let mut app = App::new();
     app.config_path = Config::config_path().display().to_string();
+    app.newest_bottom = config.newest_bottom;
 
     // If client_id is empty, show Setup popup and exit on any key.
     if config.client_id.is_empty() {

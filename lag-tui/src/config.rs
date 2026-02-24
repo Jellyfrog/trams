@@ -19,6 +19,8 @@ pub struct Config {
     pub log_level: String,
     /// Sidebar width in columns.
     pub sidebar_width: u16,
+    /// Show newest messages at the bottom (like a chat app).
+    pub newest_bottom: bool,
 }
 
 impl Default for Config {
@@ -30,6 +32,7 @@ impl Default for Config {
             enable_tunnel: true,
             log_level: "info".into(),
             sidebar_width: 24,
+            newest_bottom: true,
         }
     }
 }
