@@ -11,6 +11,6 @@ pub mod webhook;
 
 pub use auth::AuthManager;
 pub use client::GraphClient;
-pub use error::{TramsError, Result};
+pub use error::{Result, TramsError};
 pub use subscriptions::{LifecycleEvent, SubscriptionManager, SubscriptionTarget};
 pub use tunnel::CloudflareTunnel;

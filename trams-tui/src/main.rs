@@ -10,28 +10,30 @@ use std::time::Duration;
 
 use clap::Parser;
 use crossterm::event::{
-    KeyEventKind, MouseButton, MouseEvent, MouseEventKind, EnableMouseCapture,
-    DisableMouseCapture,
+    DisableMouseCapture, EnableMouseCapture, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::ExecutableCommand;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use tokio::sync::broadcast;
+use tracing::{debug, error, info};
 use trams_api::models::ChangeNotification;
 use trams_api::{
     AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
     SubscriptionTarget,
 };
-use ratatui::backend::CrosstermBackend;
-use ratatui::Terminal;
-use tokio::sync::broadcast;
-use tracing::{debug, error, info};
 
-use crate::app::{ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode, REACTION_TYPES};
-use crate::ui::messages::extract_img_srcs;
+use crate::app::{
+    ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode,
+    REACTION_TYPES,
+};
 use crate::config::Config;
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
+use crate::ui::messages::extract_img_srcs;
 
 #[derive(Parser)]
 #[command(name = "trams", about = "Terminal UI for Microsoft Teams")]
@@ -149,8 +151,12 @@ async fn run_app(
         let auth_clone = auth.clone();
         tokio::spawn(async move {
             match auth_clone.poll_for_token(&dc).await {
-                Ok(()) => { let _ = auth_tx.send(AuthResult::Success).await; }
-                Err(e) => { let _ = auth_tx.send(AuthResult::Error(e.to_string())).await; }
+                Ok(()) => {
+                    let _ = auth_tx.send(AuthResult::Success).await;
+                }
+                Err(e) => {
+                    let _ = auth_tx.send(AuthResult::Error(e.to_string())).await;
+                }
             }
         });
 
@@ -241,7 +247,10 @@ async fn post_auth_startup(
         let sub_mgr = sub_manager.clone();
         let sub_client = client.clone();
         tokio::spawn(async move {
-            if let Err(e) = sub_mgr.subscribe(&sub_client, SubscriptionTarget::UserChats).await {
+            if let Err(e) = sub_mgr
+                .subscribe(&sub_client, SubscriptionTarget::UserChats)
+                .await
+            {
                 info!("Failed to subscribe to user chats: {e}");
             }
         });
@@ -338,11 +347,8 @@ async fn post_auth_startup(
 
 async fn load_initial_data(app: &mut App, client: &GraphClient) -> trams_api::Result<()> {
     // Fetch user, teams, and chats in parallel.
-    let (user_result, teams_result, chats_result) = tokio::join!(
-        client.me(),
-        client.list_joined_teams(),
-        client.list_chats(),
-    );
+    let (user_result, teams_result, chats_result) =
+        tokio::join!(client.me(), client.list_joined_teams(), client.list_chats(),);
 
     app.user = Some(user_result?);
     let teams = teams_result?;
@@ -463,11 +469,13 @@ async fn handle_action(
             } else if app.mode == AppMode::ChannelSwitcher {
                 if let Some(conversation) = app.select_switcher_item() {
                     app.mode = AppMode::Normal;
-                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
+                        .await;
                 }
             } else if app.focus == Focus::Sidebar {
                 if let Some(conversation) = app.select_sidebar_item() {
-                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
+                        .await;
                 }
             }
         }
@@ -658,9 +666,7 @@ async fn handle_action(
                 if let Some(idx) = app.selected_message {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
-                            let content = app
-                                .message_text(idx)
-                                .unwrap_or_default();
+                            let content = app.message_text(idx).unwrap_or_default();
                             let content = strip_html_for_edit(&content);
                             app.edit_context = Some(EditContext { resource_path });
                             app.input_buffer = content;
@@ -709,7 +715,8 @@ async fn handle_action(
                         // Use OSC 52 escape sequence to copy to system clipboard.
                         // This works in most modern terminals (kitty, alacritty, iTerm2, etc.)
                         use base64::Engine;
-                        let encoded = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
+                        let encoded =
+                            base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
                         let _ = crossterm::execute!(
                             io::stdout(),
                             crossterm::style::Print(format!("\x1b]52;c;{encoded}\x07"))
@@ -732,7 +739,9 @@ async fn handle_action(
                             let result = if cfg!(target_os = "macos") {
                                 std::process::Command::new("open").arg(url).spawn()
                             } else if cfg!(target_os = "windows") {
-                                std::process::Command::new("cmd").args(["/C", "start", url]).spawn()
+                                std::process::Command::new("cmd")
+                                    .args(["/C", "start", url])
+                                    .spawn()
                             } else {
                                 std::process::Command::new("xdg-open").arg(url).spawn()
                             };
@@ -763,7 +772,9 @@ async fn handle_action(
                         let result = if cfg!(target_os = "macos") {
                             std::process::Command::new("open").arg(url).spawn()
                         } else if cfg!(target_os = "windows") {
-                            std::process::Command::new("cmd").args(["/C", "start", url]).spawn()
+                            std::process::Command::new("cmd")
+                                .args(["/C", "start", url])
+                                .spawn()
                         } else {
                             std::process::Command::new("xdg-open").arg(url).spawn()
                         };
@@ -827,7 +838,10 @@ async fn switch_conversation(
             match client.list_channel_messages(team_id, channel_id).await {
                 Ok(msgs) => {
                     let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                    debug!("Loaded {} channel messages, {with_reactions} with reactions", msgs.len());
+                    debug!(
+                        "Loaded {} channel messages, {with_reactions} with reactions",
+                        msgs.len()
+                    );
                     app.messages = msgs;
                 }
                 Err(e) => {
@@ -853,7 +867,10 @@ async fn switch_conversation(
             match client.list_chat_messages(chat_id).await {
                 Ok(msgs) => {
                     let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                    debug!("Loaded {} chat messages, {with_reactions} with reactions", msgs.len());
+                    debug!(
+                        "Loaded {} chat messages, {with_reactions} with reactions",
+                        msgs.len()
+                    );
                     app.messages = msgs;
                 }
                 Err(e) => {
@@ -926,8 +943,15 @@ async fn handle_mouse(
                 if clicked_row < app.sidebar_items.len() {
                     app.sidebar_index = clicked_row;
                     if let Some(conversation) = app.select_sidebar_item() {
-                        switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
-                            .await;
+                        switch_conversation(
+                            app,
+                            client,
+                            sub_manager,
+                            terminal,
+                            img_tx,
+                            conversation,
+                        )
+                        .await;
                     }
                 }
             }
@@ -946,7 +970,9 @@ async fn handle_mouse(
                     let visible_height = app.area_messages.height.saturating_sub(2) as usize;
                     let total = visible.len();
                     let offset = if total > visible_height / 3 {
-                        total.saturating_sub(visible_height / 3).min(app.message_scroll)
+                        total
+                            .saturating_sub(visible_height / 3)
+                            .min(app.message_scroll)
                     } else {
                         0
                     };
@@ -1024,9 +1050,7 @@ async fn handle_webhook_notification(
     if let Some(ref sub_id) = notification.subscription_id {
         if let Some(target) = sub_manager.resolve_target(sub_id).await {
             let resolved = match &target {
-                SubscriptionTarget::ChannelMessages {
-                    channel_id, ..
-                } => {
+                SubscriptionTarget::ChannelMessages { channel_id, .. } => {
                     let active = matches!(
                         &app.active,
                         ActiveConversation::Channel { channel_id: active_ch, .. }
@@ -1254,14 +1278,17 @@ fn extract_urls(content: &str) -> Vec<String> {
             let mut s = String::new();
             let mut in_tag = false;
             for c in word.chars() {
-                if c == '<' { in_tag = true; }
-                else if c == '>' { in_tag = false; }
-                else if !in_tag { s.push(c); }
+                if c == '<' {
+                    in_tag = true;
+                } else if c == '>' {
+                    in_tag = false;
+                } else if !in_tag {
+                    s.push(c);
+                }
             }
             s
         };
-        if (clean.starts_with("http://") || clean.starts_with("https://"))
-            && !urls.contains(&clean)
+        if (clean.starts_with("http://") || clean.starts_with("https://")) && !urls.contains(&clean)
         {
             urls.push(clean);
         }

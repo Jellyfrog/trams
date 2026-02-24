@@ -65,8 +65,18 @@ pub fn render(frame: &mut Frame, app: &App) {
         help_line("    Enter", "Send message", key_style, desc_style),
         help_line("    Esc", "Cancel", key_style, desc_style),
         help_line("    Alt+E", "Toggle multiline", key_style, desc_style),
-        help_line("    \u{2191}/\u{2193}", "Input history", key_style, desc_style),
-        help_line("    Ctrl+\u{2190}/\u{2192}", "Word navigation", key_style, desc_style),
+        help_line(
+            "    \u{2191}/\u{2193}",
+            "Input history",
+            key_style,
+            desc_style,
+        ),
+        help_line(
+            "    Ctrl+\u{2190}/\u{2192}",
+            "Word navigation",
+            key_style,
+            desc_style,
+        ),
         help_line("    Alt+B/F", "Word left/right", key_style, desc_style),
         Line::from(""),
         Line::from(Span::styled("  MESSAGE SELECT (Ctrl+S)", header_style)),
@@ -76,17 +86,19 @@ pub fn render(frame: &mut Frame, app: &App) {
         help_line("    y", "Yank (copy) message", key_style, desc_style),
         help_line("    o", "Open URL in browser", key_style, desc_style),
         help_line("    E", "React with emoji", key_style, desc_style),
-        help_line("    c/\u{2190}", "Collapse/expand thread", key_style, desc_style),
+        help_line(
+            "    c/\u{2190}",
+            "Collapse/expand thread",
+            key_style,
+            desc_style,
+        ),
         help_line("    Esc/q", "Exit select mode", key_style, desc_style),
         Line::from(""),
         Line::from(Span::styled("  MOUSE", header_style)),
         help_line("    Click", "Select item/message", key_style, desc_style),
         help_line("    Scroll", "Navigate lists", key_style, desc_style),
         Line::from(""),
-        Line::from(Span::styled(
-            "       Press any key to close",
-            dim_style,
-        )),
+        Line::from(Span::styled("       Press any key to close", dim_style)),
     ];
 
     let block = Block::default()
@@ -100,12 +112,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     frame.render_widget(paragraph, popup_area);
 }
 
-fn help_line<'a>(
-    key: &'a str,
-    desc: &'a str,
-    key_style: Style,
-    desc_style: Style,
-) -> Line<'a> {
+fn help_line<'a>(key: &'a str, desc: &'a str, key_style: Style, desc_style: Style) -> Line<'a> {
     let padded_key = format!("{:<14}", key);
     Line::from(vec![
         Span::styled(padded_key, key_style),

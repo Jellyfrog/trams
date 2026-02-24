@@ -258,4 +258,3 @@ impl TokenResponse {
         Utc::now() >= expiry
     }
 }
-

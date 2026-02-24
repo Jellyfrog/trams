@@ -20,9 +20,14 @@ pub enum LifecycleEvent {
 /// Identifies what resource a subscription is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
-    ChannelMessages { team_id: String, channel_id: String },
+    ChannelMessages {
+        team_id: String,
+        channel_id: String,
+    },
     /// Per-chat subscription for messages in a specific chat.
-    ChatMessages { chat_id: String },
+    ChatMessages {
+        chat_id: String,
+    },
     /// User-level subscription for all chats the authenticated user is part of.
     UserChats,
 }
@@ -68,7 +73,13 @@ pub struct SubscriptionManager {
 }
 
 impl SubscriptionManager {
-    pub fn new(notification_url: String) -> (Self, broadcast::Receiver<ChangeNotification>, mpsc::Receiver<LifecycleEvent>) {
+    pub fn new(
+        notification_url: String,
+    ) -> (
+        Self,
+        broadcast::Receiver<ChangeNotification>,
+        mpsc::Receiver<LifecycleEvent>,
+    ) {
         let (event_tx, event_rx) = broadcast::channel(256);
         let (lifecycle_tx, lifecycle_rx) = mpsc::channel(64);
         let client_state = format!("trams-{}", Utc::now().timestamp());
@@ -93,7 +104,10 @@ impl SubscriptionManager {
         {
             let subs = self.active.read().await;
             if subs.iter().any(|(t, _)| t == &target) {
-                debug!("Subscription already exists for {}, skipping", target.resource());
+                debug!(
+                    "Subscription already exists for {}, skipping",
+                    target.resource()
+                );
                 return Ok(());
             }
         }
@@ -232,7 +246,10 @@ impl SubscriptionManager {
     /// Remove a subscription by its ID and return the target for re-subscription.
     pub async fn remove_subscription(&self, subscription_id: &str) -> Option<SubscriptionTarget> {
         let mut subs = self.active.write().await;
-        if let Some(pos) = subs.iter().position(|(_, sub)| sub.id.as_deref() == Some(subscription_id)) {
+        if let Some(pos) = subs
+            .iter()
+            .position(|(_, sub)| sub.id.as_deref() == Some(subscription_id))
+        {
             let (target, _) = subs.remove(pos);
             Some(target)
         } else {

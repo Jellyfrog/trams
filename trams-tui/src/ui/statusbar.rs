@@ -27,7 +27,11 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let msg_count = Span::styled(
-        format!(" | {} msgs | sent: {}", app.messages.len(), app.total_messages_sent),
+        format!(
+            " | {} msgs | sent: {}",
+            app.messages.len(),
+            app.total_messages_sent
+        ),
         Style::default().fg(Color::DarkGray),
     );
 
@@ -106,15 +110,14 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     let default_hint = match app.mode {
         AppMode::Setup => "Press any key to exit and configure",
         AppMode::Authenticating => "Waiting for browser authorization... Esc: cancel",
-        AppMode::MessageSelect => "r: reply | e: edit | d: del | y: yank | o: url | E: emoji | c: collapse | Esc: exit",
+        AppMode::MessageSelect => {
+            "r: reply | e: edit | d: del | y: yank | o: url | E: emoji | c: collapse | Esc: exit"
+        }
         AppMode::ReactionPicker => "\u{2190}/\u{2192}: choose | Enter: confirm | Esc: cancel",
         _ => "Ctrl+H: help | Ctrl+Q: quit | Tab: focus | i: input | Ctrl+S: select msg",
     };
 
-    let status_msg = app
-        .status_message
-        .as_deref()
-        .unwrap_or(default_hint);
+    let status_msg = app.status_message.as_deref().unwrap_or(default_hint);
 
     let status = Line::from(vec![
         Span::styled(

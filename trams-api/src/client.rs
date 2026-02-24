@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use tracing::{debug, warn};
 
 use crate::auth::AuthManager;
-use crate::error::{TramsError, Result};
+use crate::error::{Result, TramsError};
 use crate::models::GraphResponse;
 
 const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -49,11 +49,7 @@ impl GraphClient {
     }
 
     /// Make an authenticated POST request that expects 204 No Content.
-    pub async fn post_no_content<B: serde::Serialize>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<()> {
+    pub async fn post_no_content<B: serde::Serialize>(&self, path: &str, body: &B) -> Result<()> {
         let url = self.build_url(path);
         let token = self.auth.access_token().await?;
 
@@ -80,11 +76,7 @@ impl GraphClient {
     }
 
     /// Make an authenticated PATCH request that expects 204 No Content.
-    pub async fn patch_no_content<B: serde::Serialize>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<()> {
+    pub async fn patch_no_content<B: serde::Serialize>(&self, path: &str, body: &B) -> Result<()> {
         let url = self.build_url(path);
         let token = self.auth.access_token().await?;
 
@@ -185,7 +177,10 @@ impl GraphClient {
                     url = next;
                 }
                 None => {
-                    debug!("Page {page_num}: {count} items, no more pages (total: {})", items.len());
+                    debug!(
+                        "Page {page_num}: {count} items, no more pages (total: {})",
+                        items.len()
+                    );
                     break;
                 }
             }

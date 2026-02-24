@@ -81,9 +81,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     ));
                     (line, Style::default())
                 }
-                SidebarItem::Chat {
-                    name, chat_id, ..
-                } => {
+                SidebarItem::Chat { name, chat_id, .. } => {
                     let unread_count = app.unread_count(chat_id);
                     let (prefix, name_style, item_fg) = if unread_count > 0 {
                         (
@@ -103,8 +101,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                             Style::default().fg(Color::Gray),
                         )
                     };
-                    let line =
-                        Line::from(vec![prefix, Span::styled(name.clone(), name_style)]);
+                    let line = Line::from(vec![prefix, Span::styled(name.clone(), name_style)]);
                     (line, item_fg)
                 }
             };

@@ -3,8 +3,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState};
 use ratatui::Frame;
-use ratatui_image::StatefulImage;
 use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::StatefulImage;
 
 use std::collections::HashMap;
 
@@ -26,7 +26,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
     let title = if app.mode == AppMode::MessageSelect {
-        " SELECT: r=reply  e=edit  d=del  y=yank  o=url  a=attach  E=emoji  c=collapse  Esc=exit ".to_string()
+        " SELECT: r=reply  e=edit  d=del  y=yank  o=url  a=attach  E=emoji  c=collapse  Esc=exit "
+            .to_string()
     } else {
         format!(" {} ", app.active_name())
     };
@@ -173,10 +174,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
             });
 
-            let mut content_spans = vec![
-                Span::raw(format!("{indent}  ")),
-                Span::raw(content),
-            ];
+            let mut content_spans = vec![Span::raw(format!("{indent}  ")), Span::raw(content)];
 
             if let Some(count) = hidden_count {
                 content_spans.push(Span::styled(
@@ -252,10 +250,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 if let Some(ref name) = att.name {
                     lines.push(Line::from(vec![
                         Span::raw(format!("{indent}  ")),
-                        Span::styled(
-                            format!("[@ {name}]"),
-                            Style::default().fg(Color::Magenta),
-                        ),
+                        Span::styled(format!("[@ {name}]"), Style::default().fg(Color::Magenta)),
                     ]));
                 }
             }
@@ -288,7 +283,10 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 && app
                     .reply_context
                     .as_ref()
-                    .map(|ctx| ctx.message_id == msg.id || msg.reply_to_id.as_deref() == Some(&ctx.message_id))
+                    .map(|ctx| {
+                        ctx.message_id == msg.id
+                            || msg.reply_to_id.as_deref() == Some(&ctx.message_id)
+                    })
                     .unwrap_or(false)
                 && msg.reply_to_id.is_none(); // only highlight parent
 
@@ -335,9 +333,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     // Map selected_message (original index) to visible index for the list state.
     let mut state = ListState::default();
     if let Some(selected) = app.selected_message {
-        let vis_idx = visible
-            .iter()
-            .position(|(orig, _, _)| *orig == selected);
+        let vis_idx = visible.iter().position(|(orig, _, _)| *orig == selected);
         state.select(vis_idx);
     }
 
@@ -349,7 +345,12 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Overlay pass: render images at their placeholder positions.
     if !overlays.is_empty() {
-        let inner = Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(2), area.height.saturating_sub(2));
+        let inner = Rect::new(
+            area.x + 1,
+            area.y + 1,
+            area.width.saturating_sub(2),
+            area.height.saturating_sub(2),
+        );
 
         for overlay in &overlays {
             // Compute the Y offset of this item's placeholder within the list.
@@ -376,8 +377,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let img_area = Rect::new(inner.x, img_y, inner.width, img_h);
 
-            if let Some(CachedImage::Ready { protocol, .. }) =
-                app.image_cache.get_mut(&overlay.url)
+            if let Some(CachedImage::Ready { protocol, .. }) = app.image_cache.get_mut(&overlay.url)
             {
                 let image_widget: StatefulImage<StatefulProtocol> = StatefulImage::default();
                 frame.render_stateful_widget(image_widget, img_area, protocol.as_mut());

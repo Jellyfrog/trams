@@ -54,17 +54,11 @@ pub fn render(frame: &mut Frame, app: &App) {
         .as_deref()
         .unwrap_or("https://microsoft.com/devicelogin");
 
-    let user_code = app
-        .auth_user_code
-        .as_deref()
-        .unwrap_or("...");
+    let user_code = app.auth_user_code.as_deref().unwrap_or("...");
 
     let mut lines = vec![
         Line::from(""),
-        Line::from(Span::styled(
-            "  Sign in to Microsoft Teams",
-            header_style,
-        )),
+        Line::from(Span::styled("  Sign in to Microsoft Teams", header_style)),
         Line::from(""),
         Line::from(Span::styled("  Open this URL in your browser:", text_style)),
         Line::from(Span::styled(format!("  {uri}"), url_style)),
