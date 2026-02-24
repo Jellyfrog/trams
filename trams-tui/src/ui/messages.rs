@@ -266,7 +266,14 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 if !counts.is_empty() {
                     let mut reaction_spans = vec![Span::raw(format!("{indent}  "))];
                     for (emoji, api_type) in &REACTION_TYPES {
-                        if let Some(&count) = counts.get(api_type) {
+                        // The API may return either the type name ("like") or
+                        // the emoji character ("👍") as reaction_type.
+                        let count = counts
+                            .get(api_type)
+                            .or_else(|| counts.get(emoji))
+                            .copied()
+                            .unwrap_or(0);
+                        if count > 0 {
                             reaction_spans.push(Span::styled(
                                 format!("{emoji} {count}  "),
                                 Style::default().fg(Color::Yellow),
