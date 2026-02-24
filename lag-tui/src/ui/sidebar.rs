@@ -46,10 +46,13 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 SidebarItem::Channel {
                     name, channel_id, ..
                 } => {
-                    let is_unread = app.is_unread(channel_id);
-                    let (prefix, name_style, item_fg) = if is_unread {
+                    let unread_count = app.unread_count(channel_id);
+                    let (prefix, name_style, item_fg) = if unread_count > 0 {
                         (
-                            Span::styled("* ", Style::default().fg(Color::Rgb(255, 165, 0))),
+                            Span::styled(
+                                format!("({unread_count}) "),
+                                Style::default().fg(Color::Rgb(255, 165, 0)),
+                            ),
                             Style::default()
                                 .fg(Color::Rgb(255, 165, 0))
                                 .add_modifier(Modifier::BOLD),
@@ -81,10 +84,13 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 SidebarItem::Chat {
                     name, chat_id, ..
                 } => {
-                    let is_unread = app.is_unread(chat_id);
-                    let (prefix, name_style, item_fg) = if is_unread {
+                    let unread_count = app.unread_count(chat_id);
+                    let (prefix, name_style, item_fg) = if unread_count > 0 {
                         (
-                            Span::styled("* ", Style::default().fg(Color::Rgb(255, 165, 0))),
+                            Span::styled(
+                                format!("({unread_count}) "),
+                                Style::default().fg(Color::Rgb(255, 165, 0)),
+                            ),
                             Style::default()
                                 .fg(Color::Rgb(255, 165, 0))
                                 .add_modifier(Modifier::BOLD),
