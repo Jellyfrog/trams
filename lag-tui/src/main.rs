@@ -792,7 +792,7 @@ async fn switch_conversation(
     }
 
     // Queue image fetches for any images in the loaded messages.
-    queue_image_fetches(app, &client, img_tx);
+    queue_image_fetches(app, client, img_tx);
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {

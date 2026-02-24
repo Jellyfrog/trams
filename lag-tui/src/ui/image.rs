@@ -32,7 +32,7 @@ pub fn image_to_halfblocks(bytes: &[u8], max_width: u16) -> Option<Vec<Line<'sta
     let new_w = ((orig_w as f64 * scale) as u32).max(1);
     let new_h = ((orig_h as f64 * scale) as u32).max(1);
     // Ensure even height for halfblock pairing.
-    let new_h = if new_h % 2 != 0 { new_h + 1 } else { new_h };
+    let new_h = if !new_h.is_multiple_of(2) { new_h + 1 } else { new_h };
 
     let resized = image::imageops::resize(&img, new_w, new_h, FilterType::Triangle);
 
