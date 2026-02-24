@@ -94,6 +94,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::MessageSelect => "SELECT",
         AppMode::ReactionPicker => "REACT",
         AppMode::Help => "HELP",
+        AppMode::Debug => "DEBUG",
     };
 
     let mode_color = match app.mode {
@@ -105,6 +106,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::MessageSelect => Color::Magenta,
         AppMode::ReactionPicker => Color::Yellow,
         AppMode::Help => Color::Cyan,
+        AppMode::Debug => Color::Yellow,
     };
 
     let default_hint = match app.mode {

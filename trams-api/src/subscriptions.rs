@@ -218,6 +218,14 @@ impl SubscriptionManager {
         &self.client_state
     }
 
+    /// List active subscription targets and their expiry times.
+    pub async fn list_active(&self) -> Vec<(String, chrono::DateTime<Utc>)> {
+        let subs = self.active.read().await;
+        subs.iter()
+            .map(|(target, sub)| (target.resource(), sub.expiration_date_time))
+            .collect()
+    }
+
     /// Subscribe to notification events.
     pub fn subscribe_events(&self) -> broadcast::Receiver<ChangeNotification> {
         self.event_tx.subscribe()

@@ -506,7 +506,7 @@ async fn handle_action(
             AppMode::ReactionPicker => {
                 app.mode = AppMode::MessageSelect;
             }
-            AppMode::Help => {
+            AppMode::Help | AppMode::Debug => {
                 app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
             }
             AppMode::Normal | AppMode::Setup | AppMode::Authenticating => {}
@@ -665,11 +665,53 @@ async fn handle_action(
         }
         Action::Help => {
             if app.mode == AppMode::Help {
-                // Toggle off: return to previous mode.
                 app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
             } else {
                 app.previous_mode = Some(app.mode.clone());
                 app.mode = AppMode::Help;
+            }
+        }
+        Action::Debug => {
+            if app.mode == AppMode::Debug {
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+            } else {
+                // Populate debug info.
+                let mut lines = Vec::new();
+
+                // Subscriptions.
+                let subs = sub_manager.list_active().await;
+                lines.push(format!("Subscriptions ({}):", subs.len()));
+                for (resource, expiry) in &subs {
+                    let expires_in = (*expiry - chrono::Utc::now()).num_minutes();
+                    lines.push(format!("  {resource}  (expires in {expires_in}m)"));
+                }
+
+                lines.push(String::new());
+
+                // Active conversation.
+                lines.push(format!("Active: {}", app.active_name()));
+
+                // Stats.
+                lines.push(format!("Events received: {}", app.event_count));
+                lines.push(format!("Messages sent: {}", app.total_messages_sent));
+                if let Some(t) = app.last_event_time {
+                    let ago = (chrono::Utc::now() - t).num_seconds();
+                    lines.push(format!("Last event: {ago}s ago"));
+                }
+
+                lines.push(String::new());
+
+                // Counts.
+                lines.push(format!("Teams: {}", app.teams.len()));
+                let total_channels: usize = app.teams.iter().map(|t| t.channels.len()).sum();
+                lines.push(format!("Channels: {total_channels}"));
+                lines.push(format!("Chats: {}", app.chats.len()));
+                lines.push(format!("Messages loaded: {}", app.messages.len()));
+                lines.push(format!("Unread conversations: {}", app.unread.len()));
+
+                app.debug_lines = lines;
+                app.previous_mode = Some(app.mode.clone());
+                app.mode = AppMode::Debug;
             }
         }
         Action::EditMessage => {
