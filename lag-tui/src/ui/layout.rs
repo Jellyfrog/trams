@@ -42,6 +42,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     super::switcher::render(frame, app);
     super::reaction_picker::render(frame, app);
     super::help::render(frame, app);
+    super::setup::render(frame, app);
+    super::auth::render(frame, app);
 }
 
 fn app_sidebar_width(_app: &App, area: Rect) -> u16 {

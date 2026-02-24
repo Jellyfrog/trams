@@ -17,6 +17,8 @@ pub enum Focus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum AppMode {
+    Setup,
+    Authenticating,
     Normal,
     Input,
     ChannelSwitcher,
@@ -143,6 +145,13 @@ pub struct App {
 
     // API client (set after auth).
     pub graph_client: Option<Arc<GraphClient>>,
+
+    // Config / auth state for startup flow.
+    pub config_path: String,
+    pub auth_message: Option<String>,
+    pub auth_user_code: Option<String>,
+    pub auth_verification_uri: Option<String>,
+    pub auth_error: Option<String>,
 }
 
 /// Items that appear in the sidebar.
@@ -209,6 +218,11 @@ impl App {
             area_messages: Rect::default(),
             area_input: Rect::default(),
             graph_client: None,
+            config_path: String::new(),
+            auth_message: None,
+            auth_user_code: None,
+            auth_verification_uri: None,
+            auth_error: None,
         }
     }
 

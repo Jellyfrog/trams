@@ -170,7 +170,7 @@ impl GraphClient {
         &self,
         resource_path: &str,
         content: &str,
-    ) -> Result<Message> {
+    ) -> Result<()> {
         let body = SendMessage {
             body: SendMessageBody {
                 content_type: "text",
@@ -178,7 +178,7 @@ impl GraphClient {
             },
         };
 
-        self.patch(resource_path, &body).await
+        self.patch_no_content(resource_path, &body).await
     }
 
     /// Soft-delete a message. `resource_path` is the full path to the message.
