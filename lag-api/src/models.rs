@@ -212,6 +212,22 @@ pub struct ResourceData {
     pub odata_id: Option<String>,
 }
 
+/// Lifecycle notification from Graph API (subscriptionRemoved, reauthorizationRequired, missed).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleNotification {
+    pub subscription_id: Option<String>,
+    pub lifecycle_event: Option<String>,
+    pub client_state: Option<String>,
+    pub resource: Option<String>,
+}
+
+/// Collection of lifecycle notifications.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LifecycleNotificationCollection {
+    pub value: Vec<LifecycleNotification>,
+}
+
 /// Device code flow response from the `/devicecode` endpoint.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DeviceCodeResponse {

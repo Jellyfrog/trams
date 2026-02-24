@@ -1,10 +1,21 @@
 use chrono::{Duration, Utc};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
 use crate::client::GraphClient;
 use crate::error::Result;
 use crate::models::{ChangeNotification, Subscription};
+
+/// Lifecycle events that require action from the application.
+#[derive(Debug, Clone)]
+pub enum LifecycleEvent {
+    /// Subscription was removed by the server; needs re-creation.
+    SubscriptionRemoved { subscription_id: String },
+    /// Server requires reauthorization; refresh token and re-subscribe.
+    ReauthorizationRequired { subscription_id: String },
+    /// Notifications were missed; reload messages for affected resource.
+    Missed { subscription_id: String },
+}
 
 /// Identifies what resource a subscription is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,11 +64,13 @@ pub struct SubscriptionManager {
     client_state: String,
     active: tokio::sync::RwLock<Vec<(SubscriptionTarget, Subscription)>>,
     event_tx: broadcast::Sender<ChangeNotification>,
+    lifecycle_tx: mpsc::Sender<LifecycleEvent>,
 }
 
 impl SubscriptionManager {
-    pub fn new(notification_url: String) -> (Self, broadcast::Receiver<ChangeNotification>) {
+    pub fn new(notification_url: String) -> (Self, broadcast::Receiver<ChangeNotification>, mpsc::Receiver<LifecycleEvent>) {
         let (event_tx, event_rx) = broadcast::channel(256);
+        let (lifecycle_tx, lifecycle_rx) = mpsc::channel(64);
         let client_state = format!("lag-{}", Utc::now().timestamp());
 
         (
@@ -66,8 +79,10 @@ impl SubscriptionManager {
                 client_state,
                 active: tokio::sync::RwLock::new(Vec::new()),
                 event_tx,
+                lifecycle_tx,
             },
             event_rx,
+            lifecycle_rx,
         )
     }
 
@@ -192,5 +207,46 @@ impl SubscriptionManager {
     /// Subscribe to notification events.
     pub fn subscribe_events(&self) -> broadcast::Receiver<ChangeNotification> {
         self.event_tx.subscribe()
+    }
+
+    /// Handle a lifecycle notification from the webhook.
+    pub fn handle_lifecycle_event(&self, lifecycle_type: &str, subscription_id: &str) {
+        let event = match lifecycle_type {
+            "subscriptionRemoved" => LifecycleEvent::SubscriptionRemoved {
+                subscription_id: subscription_id.to_string(),
+            },
+            "reauthorizationRequired" => LifecycleEvent::ReauthorizationRequired {
+                subscription_id: subscription_id.to_string(),
+            },
+            "missed" => LifecycleEvent::Missed {
+                subscription_id: subscription_id.to_string(),
+            },
+            other => {
+                warn!("Unknown lifecycle event type: {other}");
+                return;
+            }
+        };
+        let _ = self.lifecycle_tx.try_send(event);
+    }
+
+    /// Remove a subscription by its ID and return the target for re-subscription.
+    pub async fn remove_subscription(&self, subscription_id: &str) -> Option<SubscriptionTarget> {
+        let mut subs = self.active.write().await;
+        if let Some(pos) = subs.iter().position(|(_, sub)| sub.id.as_deref() == Some(subscription_id)) {
+            let (target, _) = subs.remove(pos);
+            Some(target)
+        } else {
+            None
+        }
+    }
+
+    /// Force re-subscribe to a target (removes existing entry first).
+    pub async fn resubscribe(&self, client: &GraphClient, subscription_id: &str) -> Result<()> {
+        let target = self.remove_subscription(subscription_id).await;
+        if let Some(target) = target {
+            info!("Re-subscribing to {}", target.resource());
+            self.subscribe(client, target).await?;
+        }
+        Ok(())
     }
 }

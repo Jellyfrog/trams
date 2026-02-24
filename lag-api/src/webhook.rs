@@ -8,7 +8,7 @@ use axum::Router;
 use serde::Deserialize;
 use tracing::{debug, error, info};
 
-use crate::models::ChangeNotificationCollection;
+use crate::models::{ChangeNotificationCollection, LifecycleNotificationCollection};
 use crate::subscriptions::SubscriptionManager;
 
 #[derive(Deserialize)]
@@ -90,6 +90,7 @@ async fn handle_notification(
 
 /// Handle lifecycle notifications (subscriptionRemoved, reauthorizationRequired, missed).
 async fn handle_lifecycle(
+    State(state): State<Arc<WebhookState>>,
     Query(params): Query<ValidationParams>,
     body: String,
 ) -> impl IntoResponse {
@@ -99,8 +100,25 @@ async fn handle_lifecycle(
         return (StatusCode::OK, token).into_response();
     }
 
-    if !body.is_empty() {
-        info!("Lifecycle notification: {body}");
+    if body.is_empty() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    info!("Lifecycle notification: {body}");
+
+    match serde_json::from_str::<LifecycleNotificationCollection>(&body) {
+        Ok(collection) => {
+            for notif in collection.value {
+                if let (Some(ref lifecycle_event), Some(ref sub_id)) =
+                    (notif.lifecycle_event, notif.subscription_id)
+                {
+                    state.subscription_manager.handle_lifecycle_event(lifecycle_event, sub_id);
+                }
+            }
+        }
+        Err(e) => {
+            debug!("Failed to parse lifecycle notification: {e}");
+        }
     }
 
     StatusCode::ACCEPTED.into_response()

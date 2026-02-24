@@ -19,7 +19,8 @@ use crossterm::terminal::{
 use crossterm::ExecutableCommand;
 use lag_api::models::ChangeNotification;
 use lag_api::{
-    AuthManager, CloudflareTunnel, GraphClient, SubscriptionManager, SubscriptionTarget,
+    AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
+    SubscriptionTarget,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -219,7 +220,7 @@ async fn post_auth_startup(
         .map(|t| t.webhook_url())
         .unwrap_or_else(|| format!("http://localhost:{webhook_port}/webhook"));
 
-    let (sub_manager, event_rx) = SubscriptionManager::new(notification_url);
+    let (sub_manager, event_rx, mut lifecycle_rx) = SubscriptionManager::new(notification_url);
     let sub_manager = Arc::new(sub_manager);
 
     lag_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
@@ -265,6 +266,11 @@ async fn post_auth_startup(
         while let Ok(notification) = notify_rx.try_recv() {
             handle_webhook_notification(app, &client, &sub_manager, &notification).await;
             queue_image_fetches(app, &client, &img_tx);
+        }
+
+        // Handle lifecycle events (non-blocking).
+        while let Ok(event) = lifecycle_rx.try_recv() {
+            handle_lifecycle_event(&client, &sub_manager, event).await;
         }
 
         // Drain completed image fetches (non-blocking).
@@ -1018,6 +1024,27 @@ async fn handle_webhook_notification(
             }
         }
         ActiveConversation::None => {}
+    }
+}
+
+async fn handle_lifecycle_event(
+    client: &GraphClient,
+    sub_manager: &Arc<SubscriptionManager>,
+    event: LifecycleEvent,
+) {
+    match event {
+        LifecycleEvent::SubscriptionRemoved { subscription_id }
+        | LifecycleEvent::ReauthorizationRequired { subscription_id } => {
+            info!("Re-subscribing after lifecycle event for {subscription_id}");
+            if let Err(e) = sub_manager.resubscribe(client, &subscription_id).await {
+                error!("Failed to re-subscribe: {e}");
+            }
+        }
+        LifecycleEvent::Missed { subscription_id } => {
+            info!("Missed notifications for subscription {subscription_id}");
+            // The next regular notification will trigger a message reload,
+            // so we just log this for now.
+        }
     }
 }
 
