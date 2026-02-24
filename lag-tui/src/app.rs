@@ -139,8 +139,8 @@ pub struct App {
     pub reaction_target: Option<usize>,
     pub reaction_index: usize,
 
-    // Unread tracking.
-    pub unread: HashSet<String>,
+    // Unread tracking (conversation id -> unread count).
+    pub unread: HashMap<String, usize>,
 
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
@@ -230,7 +230,7 @@ impl App {
             collapsed_threads: HashSet::new(),
             reaction_target: None,
             reaction_index: 0,
-            unread: HashSet::new(),
+            unread: HashMap::new(),
             last_event_time: None,
             event_count: 0,
             total_messages_sent: 0,
@@ -617,9 +617,9 @@ impl App {
         result
     }
 
-    /// Mark a conversation as unread.
+    /// Increment the unread count for a conversation.
     pub fn mark_unread(&mut self, id: &str) {
-        self.unread.insert(id.to_string());
+        *self.unread.entry(id.to_string()).or_insert(0) += 1;
     }
 
     /// Clear unread status for a conversation.
@@ -627,9 +627,9 @@ impl App {
         self.unread.remove(id);
     }
 
-    /// Check if a conversation is unread.
-    pub fn is_unread(&self, id: &str) -> bool {
-        self.unread.contains(id)
+    /// Get the unread count for a conversation.
+    pub fn unread_count(&self, id: &str) -> usize {
+        self.unread.get(id).copied().unwrap_or(0)
     }
 
     /// Filter sidebar items by the current switcher query.
