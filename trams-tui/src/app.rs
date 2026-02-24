@@ -311,11 +311,7 @@ impl App {
                             .filter_map(|m| m.display_name.clone())
                             .collect();
                         if names.is_empty() {
-                            // Solo chat — show the user's own name like Teams does.
-                            self.user
-                                .as_ref()
-                                .and_then(|u| u.display_name.clone())
-                                .map(|name| format!("{name} (You)"))
+                            None
                         } else {
                             Some(names.join(", "))
                         }
@@ -626,9 +622,21 @@ impl App {
         result
     }
 
-    /// Increment the unread count for a conversation.
+    /// Increment the unread count for a conversation and bump it to the top.
     pub fn mark_unread(&mut self, id: &str) {
         *self.unread.entry(id.to_string()).or_insert(0) += 1;
+        self.bump_chat(id);
+    }
+
+    /// Move a chat to the front of the list (most recent activity) and rebuild sidebar.
+    pub fn bump_chat(&mut self, chat_id: &str) {
+        if let Some(pos) = self.chats.iter().position(|c| c.id == chat_id) {
+            if pos != 0 {
+                let chat = self.chats.remove(pos);
+                self.chats.insert(0, chat);
+                self.rebuild_sidebar();
+            }
+        }
     }
 
     /// Clear unread status for a conversation.
