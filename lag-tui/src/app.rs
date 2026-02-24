@@ -5,12 +5,16 @@ use chrono::{DateTime, Utc};
 use lag_api::models::{Channel, Chat, Message, Team, User};
 use lag_api::GraphClient;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui_image::protocol::StatefulProtocol;
 
 /// Cached image state for async loading.
 pub enum CachedImage {
     Loading,
-    Ready(Vec<Line<'static>>),
+    Ready {
+        protocol: Box<StatefulProtocol>,
+        img_width: u32,
+        img_height: u32,
+    },
     Failed,
 }
 
@@ -157,6 +161,9 @@ pub struct App {
     // Display settings.
     pub newest_bottom: bool,
 
+    // Image rendering.
+    pub image_picker: Option<ratatui_image::picker::Picker>,
+
     // Image cache for inline GIF/image display.
     pub image_cache: HashMap<String, CachedImage>,
 
@@ -233,6 +240,7 @@ impl App {
             area_input: Rect::default(),
             graph_client: None,
             newest_bottom: true,
+            image_picker: None,
             image_cache: HashMap::new(),
             config_path: String::new(),
             auth_message: None,
