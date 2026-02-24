@@ -64,6 +64,8 @@ pub enum Action {
     YankMessage,
     /// Open URLs found in the selected message.
     OpenUrl,
+    /// Open the first attachment of the selected message.
+    OpenAttachment,
     /// Navigate input cursor one word left.
     WordLeft,
     /// Navigate input cursor one word right.
@@ -176,6 +178,7 @@ fn resolve_message_select(key: KeyEvent) -> Action {
         (KeyModifiers::NONE, KeyCode::Char('d')) => Action::DeleteMessage,
         (KeyModifiers::NONE, KeyCode::Char('y')) => Action::YankMessage,
         (KeyModifiers::NONE, KeyCode::Char('o')) => Action::OpenUrl,
+        (KeyModifiers::NONE, KeyCode::Char('a')) => Action::OpenAttachment,
         (KeyModifiers::NONE, KeyCode::Left | KeyCode::Char('c')) => Action::ToggleCollapse,
         (KeyModifiers::NONE, KeyCode::PageUp) => Action::PageUp,
         (KeyModifiers::NONE, KeyCode::PageDown) => Action::PageDown,

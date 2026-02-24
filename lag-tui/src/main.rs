@@ -737,6 +737,29 @@ async fn handle_action(
                 }
             }
         }
+        Action::OpenAttachment => {
+            if app.mode == AppMode::MessageSelect {
+                if let Some(idx) = app.selected_message {
+                    let msg = &app.messages[idx];
+                    let att = msg.attachments.iter().find_map(|a| a.content_url.as_ref());
+                    if let Some(url) = att {
+                        let result = if cfg!(target_os = "macos") {
+                            std::process::Command::new("open").arg(url).spawn()
+                        } else if cfg!(target_os = "windows") {
+                            std::process::Command::new("cmd").args(["/C", "start", url]).spawn()
+                        } else {
+                            std::process::Command::new("xdg-open").arg(url).spawn()
+                        };
+                        match result {
+                            Ok(_) => app.status_message = Some("Opening attachment...".into()),
+                            Err(e) => app.status_message = Some(format!("Failed to open: {e}")),
+                        }
+                    } else {
+                        app.status_message = Some("No attachments on this message".into());
+                    }
+                }
+            }
+        }
         Action::WordLeft => app.input_word_left(),
         Action::WordRight => app.input_word_right(),
         Action::HistoryPrev => app.history_prev(),
