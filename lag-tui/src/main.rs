@@ -119,6 +119,17 @@ async fn main() -> anyhow::Result<()> {
         error!("Failed to load initial data: {e}");
     }
 
+    // Subscribe to user-level chat notifications (covers all chats at once).
+    {
+        let sub_mgr = sub_manager.clone();
+        let sub_client = client.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sub_mgr.subscribe(&sub_client, SubscriptionTarget::UserChats).await {
+                info!("Failed to subscribe to user chats: {e}");
+            }
+        });
+    }
+
     // Spawn background tasks.
     let sub_manager_bg = sub_manager.clone();
     let client_bg = client.clone();
@@ -648,18 +659,7 @@ async fn switch_conversation(
                 }
             }
             app.loading = false;
-
-            // Subscribe in background — don't block the UI.
-            let target = SubscriptionTarget::ChatMessages {
-                chat_id: chat_id.clone(),
-            };
-            let sub_client = app.graph_client.as_ref().unwrap().clone();
-            let sub_mgr = Arc::clone(sub_manager);
-            tokio::spawn(async move {
-                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
-                    info!("Failed to subscribe to chat: {e}");
-                }
-            });
+            // Chat notifications are handled by the user-level /me/chats subscription.
         }
         ActiveConversation::None => {
             app.loading = false;
@@ -806,7 +806,7 @@ async fn handle_webhook_notification(
     // Resolve which conversation this notification is for.
     if let Some(ref sub_id) = notification.subscription_id {
         if let Some(target) = sub_manager.resolve_target(sub_id).await {
-            let (notif_id, is_active) = match &target {
+            let resolved = match &target {
                 SubscriptionTarget::ChannelMessages {
                     channel_id, ..
                 } => {
@@ -815,21 +815,28 @@ async fn handle_webhook_notification(
                         ActiveConversation::Channel { channel_id: active_ch, .. }
                         if active_ch == channel_id
                     );
-                    (channel_id.clone(), active)
+                    Some((channel_id.clone(), active))
                 }
-                SubscriptionTarget::ChatMessages { chat_id } => {
-                    let active = matches!(
-                        &app.active,
-                        ActiveConversation::Chat { chat_id: active_ch }
-                        if active_ch == chat_id
-                    );
-                    (chat_id.clone(), active)
+                SubscriptionTarget::UserChats => {
+                    // Extract the chat_id from the notification's resourceData.
+                    notification.resource_data.as_ref().and_then(|rd| {
+                        rd.id.as_ref().map(|chat_id| {
+                            let active = matches!(
+                                &app.active,
+                                ActiveConversation::Chat { chat_id: active_ch }
+                                if active_ch == chat_id
+                            );
+                            (chat_id.clone(), active)
+                        })
+                    })
                 }
             };
 
-            if !is_active {
-                app.mark_unread(&notif_id);
-                return;
+            if let Some((notif_id, is_active)) = resolved {
+                if !is_active {
+                    app.mark_unread(&notif_id);
+                    return;
+                }
             }
         }
     }
@@ -939,7 +946,7 @@ async fn subscription_renewal_loop(
     sub_manager: Arc<SubscriptionManager>,
     client: Arc<GraphClient>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_secs(150 * 60)); // Renew every 2.5 hours (subs expire at 3h)
+    let mut interval = tokio::time::interval(Duration::from_secs(45 * 60)); // Renew every 45 min (chat subs expire at 55 min)
     interval.tick().await; // Skip immediate tick
     loop {
         interval.tick().await;
