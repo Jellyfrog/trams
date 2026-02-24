@@ -1,10 +1,10 @@
-# Lag - Codebase Analysis & Research Report
+# Trams - Codebase Analysis & Research Report
 
 ## 1. Project Overview
 
-**Lag** (Swedish for "team/teams") is a terminal user interface (TUI) for Microsoft Teams, written in Rust. It is inspired by [Matterhorn](https://github.com/matterhorn-chat/matterhorn), a similar TUI for Mattermost. The project enables users to interact with Microsoft Teams entirely from the terminal -- browsing teams, channels, and chats; reading and sending messages; and receiving real-time notifications -- all through a vi-inspired keyboard-driven interface.
+**Trams** (Swedish for "nonsense") is a terminal user interface (TUI) for Microsoft Teams, written in Rust. It is inspired by [Matterhorn](https://github.com/matterhorn-chat/matterhorn), a similar TUI for Mattermost. The project enables users to interact with Microsoft Teams entirely from the terminal -- browsing teams, channels, and chats; reading and sending messages; and receiving real-time notifications -- all through a vi-inspired keyboard-driven interface.
 
-The project lives at `https://github.com/Jellyfrog/Lag` and is licensed under MIT.
+The project lives at `https://github.com/Jellyfrog/Trams` and is licensed under MIT.
 
 ---
 
@@ -12,16 +12,16 @@ The project lives at `https://github.com/Jellyfrog/Lag` and is licensed under MI
 
 ### 2.1 Workspace Structure
 
-Lag is a Rust workspace consisting of two crates:
+Trams is a Rust workspace consisting of two crates:
 
 ```
-lag/
+trams/
 +-- Cargo.toml              # Workspace root (resolver v2)
-+-- lag-api/                 # Library crate: MS Graph API client
++-- trams-api/                 # Library crate: MS Graph API client
 |   +-- Cargo.toml
 |   +-- src/ (10 modules)
 |   +-- tests/ (2 test files)
-+-- lag-tui/                 # Binary crate: Terminal UI
++-- trams-tui/                 # Binary crate: Terminal UI
 |   +-- Cargo.toml
 |   +-- src/ (12 modules)
 |   +-- tests/ (1 test file)
@@ -36,18 +36,18 @@ lag/
 
 The two-crate design enforces a clean separation of concerns:
 
-- **`lag-api`** is a pure library crate with zero terminal dependencies. It handles all interaction with the Microsoft Graph API: authentication, HTTP requests, data models, webhook subscriptions, the webhook receiver server, and Cloudflare tunnel management. It could theoretically be used by any Rust application that needs to interact with Teams.
+- **`trams-api`** is a pure library crate with zero terminal dependencies. It handles all interaction with the Microsoft Graph API: authentication, HTTP requests, data models, webhook subscriptions, the webhook receiver server, and Cloudflare tunnel management. It could theoretically be used by any Rust application that needs to interact with Teams.
 
-- **`lag-tui`** is the binary crate that depends on `lag-api`. It handles terminal rendering, user input, application state, configuration, and the main event loop. It imports `lag-api` as a local path dependency.
+- **`trams-tui`** is the binary crate that depends on `trams-api`. It handles terminal rendering, user input, application state, configuration, and the main event loop. It imports `trams-api` as a local path dependency.
 
 ### 2.3 Code Statistics
 
 | Area | Files | Lines of Code |
 |------|-------|---------------|
-| `lag-api/src/` | 10 | ~1,180 |
-| `lag-api/tests/` | 2 | ~419 |
-| `lag-tui/src/` | 12 | ~2,597 |
-| `lag-tui/tests/` | 1 | ~34 |
+| `trams-api/src/` | 10 | ~1,180 |
+| `trams-api/tests/` | 2 | ~419 |
+| `trams-tui/src/` | 12 | ~2,597 |
+| `trams-tui/tests/` | 1 | ~34 |
 | **Total Rust** | **25** | **~4,230** |
 
 The project is compact -- under 4,300 lines of Rust total including tests.
@@ -72,14 +72,14 @@ Shared across both crates via `[workspace.dependencies]`:
 | `tracing-subscriber` | 0.3 (env-filter) | Log subscriber |
 | `url` | 2 | URL parsing |
 
-### 3.2 lag-api Specific Dependencies
+### 3.2 trams-api Specific Dependencies
 
 | Dependency | Version | Purpose |
 |---|---|---|
 | `axum` | 0.8 | HTTP server for webhook receiver |
 | `dirs` | 6 | XDG directory paths (config/cache) |
 
-### 3.3 lag-tui Specific Dependencies
+### 3.3 trams-tui Specific Dependencies
 
 | Dependency | Version | Purpose |
 |---|---|---|
@@ -94,14 +94,14 @@ Notable: `reqwest` uses `rustls-tls` with `default-features = false`, meaning it
 
 ---
 
-## 4. The `lag-api` Crate (Library)
+## 4. The `trams-api` Crate (Library)
 
 ### 4.1 Module Map
 
 ```
-lag-api/src/
+trams-api/src/
 +-- lib.rs              # Public re-exports
-+-- error.rs            # Error types (LagError enum)
++-- error.rs            # Error types (TramsError enum)
 +-- models.rs           # All data structures
 +-- auth.rs             # OAuth2 device code flow
 +-- client.rs           # HTTP client wrapper
@@ -115,7 +115,7 @@ lag-api/src/
 
 ### 4.2 Error Handling (`error.rs`)
 
-Uses `thiserror` to define a `LagError` enum with variants:
+Uses `thiserror` to define a `TramsError` enum with variants:
 
 - `Http` -- wraps `reqwest::Error`
 - `Json` -- wraps `serde_json::Error`
@@ -128,7 +128,7 @@ Uses `thiserror` to define a `LagError` enum with variants:
 - `UrlParse` -- wraps `url::ParseError`
 - `Other(String)` -- catch-all
 
-A type alias `Result<T> = std::result::Result<T, LagError>` is provided for convenience.
+A type alias `Result<T> = std::result::Result<T, TramsError>` is provided for convenience.
 
 ### 4.3 Data Models (`models.rs`)
 
@@ -168,7 +168,7 @@ The `AuthManager` struct handles the full OAuth2 lifecycle with Microsoft Entra 
 2. `poll_for_token()` -- repeatedly polls the token endpoint at the specified interval until the user authorizes or the code expires. Handles `authorization_pending` and `slow_down` responses correctly.
 
 **Token management:**
-- `load_cached_token()` -- reads cached token from disk (`~/.cache/lag/token.json`); if expired, attempts refresh
+- `load_cached_token()` -- reads cached token from disk (`~/.cache/trams/token.json`); if expired, attempts refresh
 - `access_token()` -- returns a valid access token, auto-refreshing if needed using `RwLock` for concurrent access
 - `refresh_token()` -- exchanges a refresh token for a new access token
 - `save_token()` -- persists token to disk as pretty-printed JSON
@@ -257,7 +257,7 @@ The `SubscriptionManager` manages the lifecycle of Graph API change notification
 - `resolve_target(subscription_id)` -- maps a subscription ID back to its `SubscriptionTarget`
 - `subscribe_events()` -- returns a new broadcast receiver for downstream consumers
 
-**Security:** Uses a `client_state` string (`lag-{unix_timestamp}`) to validate incoming notifications, rejecting any with a mismatched state.
+**Security:** Uses a `client_state` string (`trams-{unix_timestamp}`) to validate incoming notifications, rejecting any with a mismatched state.
 
 ### 4.10 Webhook Server (`webhook.rs`)
 
@@ -294,12 +294,12 @@ The `CloudflareTunnel` struct manages a `cloudflared` child process that provide
 
 ---
 
-## 5. The `lag-tui` Crate (Binary)
+## 5. The `trams-tui` Crate (Binary)
 
 ### 5.1 Module Map
 
 ```
-lag-tui/src/
+trams-tui/src/
 +-- main.rs              # Entry point, event loop, action handlers
 +-- app.rs               # Application state (App struct)
 +-- event.rs             # Terminal event polling
@@ -387,7 +387,7 @@ The `main()` function orchestrates the full application lifecycle in ~773 lines:
 **Startup sequence:**
 1. Parse CLI args (`--config`, `--log-level`)
 2. Initialize tracing subscriber (logs to stderr)
-3. Load config from `~/.config/lag/config.toml` or custom path
+3. Load config from `~/.config/trams/config.toml` or custom path
 4. Validate that `client_id` is set
 5. Create `AuthManager` and attempt to load cached token
 6. If no cached token, run device code flow (displays code on stderr)
@@ -502,7 +502,7 @@ The `Config` struct with serde defaults:
 | `log_level` | String | `"info"` | Logging verbosity |
 | `sidebar_width` | u16 | `24` | Sidebar width (currently unused -- layout calculates dynamically) |
 
-Config path: `~/.config/lag/config.toml` (via `dirs::config_dir()`).
+Config path: `~/.config/trams/config.toml` (via `dirs::config_dir()`).
 
 ### 5.7 UI Rendering
 
@@ -563,7 +563,7 @@ Renders messages with:
 #### Status Bar (`statusbar.rs`)
 
 **Header bar (top):**
-- App name "Lag" in cyan bold
+- App name "Trams" in cyan bold
 - User principal name (email)
 - Connection status: "Connected" (green) or "Disconnected" (red)
 - Message count and sent counter
@@ -654,16 +654,16 @@ Mouse hit-testing uses the `area_sidebar`, `area_messages`, and `area_input` rec
 
 ### 7.1 Test Coverage
 
-**`lag-api/tests/models_test.rs` (299 lines, 12 tests):**
+**`trams-api/tests/models_test.rs` (299 lines, 12 tests):**
 - Deserialization tests for all major model types: User, Team, Channel, Chat (all types), Message (plain, HTML, mentions, application-sent), GraphResponse (with/without pagination), TokenResponse (expiry check), Subscription, ChangeNotification, ChatMember
 
-**`lag-api/tests/webhook_test.rs` (120 lines, 5 tests):**
+**`trams-api/tests/webhook_test.rs` (120 lines, 5 tests):**
 - `SubscriptionManager` notification handling (valid + bad client state)
 - Event broadcasting via the broadcast channel
 - Webhook server startup and validation endpoint
 - Webhook server notification acceptance (end-to-end HTTP test)
 
-**`lag-tui/tests/app_test.rs` (34 lines, 3 tests):**
+**`trams-tui/tests/app_test.rs` (34 lines, 3 tests):**
 - Basic model deserialization (Team, Channel, Chat types)
 
 ### 7.2 Testing Approach
@@ -696,7 +696,7 @@ Environment: `RUSTFLAGS="-Dwarnings"` ensures compiler warnings are treated as e
 
 Uses `Swatinem/rust-cache@v2` for dependency caching and `dtolnay/rust-toolchain@stable` for Rust installation.
 
-Artifacts: Linux x86_64 release binary uploaded as `lag-x86_64-unknown-linux-gnu`.
+Artifacts: Linux x86_64 release binary uploaded as `trams-x86_64-unknown-linux-gnu`.
 
 ### 8.2 Docker
 
@@ -769,7 +769,7 @@ Based on the plan.md checklist, these items are marked incomplete:
 
 3. **Plain text only:** Messages are sent as `contentType: "text"`. Rich formatting (bold, italic, code blocks) is not supported for outgoing messages.
 
-4. **Token in cleartext:** The OAuth token is stored as plain JSON at `~/.cache/lag/token.json`. No encryption or keychain integration.
+4. **Token in cleartext:** The OAuth token is stored as plain JSON at `~/.cache/trams/token.json`. No encryption or keychain integration.
 
 5. **Message limit:** Channel messages are fetched with `$top=50` without pagination. Long channel histories beyond 50 messages are not accessible.
 

@@ -1,10 +1,12 @@
-# Lag
+# Trams
+
+/trɑːms/ — Swedish for "nonsense"
 
 A terminal user interface (TUI) for Microsoft Teams, inspired by [Matterhorn](https://github.com/matterhorn-chat/matterhorn).
 
-Lag connects to Microsoft Teams via the Graph API using your work or school (Microsoft Entra ID) account. It supports reading and sending messages in team channels and 1:1/group chats, with real-time notifications via webhooks.
+Trams connects to Microsoft Teams via the Graph API using your work or school (Microsoft Entra ID) account. It supports reading and sending messages in team channels and 1:1/group chats, with real-time notifications via webhooks.
 
-![Lag screenshot](assets/screenshot.svg)
+![Trams screenshot](assets/screenshot.svg)
 
 ## Features
 
@@ -35,29 +37,29 @@ Lag connects to Microsoft Teams via the Graph API using your work or school (Mic
 ### From source
 
 ```bash
-cargo build --release -p lag-tui
+cargo build --release -p trams-tui
 ```
 
-The binary will be at `target/release/lag-tui`.
+The binary will be at `target/release/trams`.
 
 ### Docker
 
 ```bash
-docker build -t lag .
-docker run -it lag
+docker build -t trams .
+docker run -it trams
 ```
 
 ## Usage
 
 ```bash
 # Run with defaults
-lag-tui
+trams
 
 # Or via cargo
-cargo run -p lag-tui
+cargo run -p trams-tui
 
 # With options
-lag-tui --config /path/to/config.toml --log-level debug
+trams --config /path/to/config.toml --log-level debug
 ```
 
 ### First run
@@ -72,7 +74,7 @@ Open the [Azure portal App registrations blade](https://portal.azure.com/#blade/
 
 Click **New registration** and fill in:
 
-- **Name** — anything you like, e.g. `Lag Teams TUI`
+- **Name** — anything you like, e.g. `Trams Teams TUI`
 - **Supported account types** — select **Accounts in any organizational directory (Any Microsoft Entra ID tenant – Multitenant)**. This is recommended so you can sign in from any org. If you only need access within a single tenant, choose *Single tenant* instead.
 - **Redirect URI** — you can leave this blank (the device code flow does not use a redirect)
 
@@ -106,11 +108,11 @@ Go to **Authentication → Advanced settings** and set **Allow public client flo
 
 #### 6. No client secret needed
 
-Lag uses the OAuth2 **device code flow**, which is designed for devices without a browser or with limited input. You do **not** need to create a client secret or certificate.
+Trams uses the OAuth2 **device code flow**, which is designed for devices without a browser or with limited input. You do **not** need to create a client secret or certificate.
 
 #### 7. Add to config
 
-Create or edit `~/.config/lag/config.toml` and set your client ID:
+Create or edit `~/.config/trams/config.toml` and set your client ID:
 
 ```toml
 client_id = "your-application-client-id"
@@ -118,11 +120,11 @@ client_id = "your-application-client-id"
 
 Replace the value with the UUID you copied in step 3.
 
-On first launch, Lag will display a code and a URL. Open the URL in any browser (even on another device), enter the code, and sign in with your work/school account. The token is cached at `~/.cache/lag/token.json` and will be refreshed automatically on subsequent runs.
+On first launch, Trams will display a code and a URL. Open the URL in any browser (even on another device), enter the code, and sign in with your work/school account. The token is cached at `~/.cache/trams/token.json` and will be refreshed automatically on subsequent runs.
 
 ## Configuration
 
-Lag looks for a config file at `~/.config/lag/config.toml`:
+Trams looks for a config file at `~/.config/trams/config.toml`:
 
 ```toml
 # Azure AD application (client) ID (required).
@@ -148,7 +150,7 @@ client_id = "your-app-client-id"
 You can also specify a custom config path:
 
 ```bash
-lag-tui --config /path/to/config.toml
+trams --config /path/to/config.toml
 ```
 
 ## Keybindings
@@ -206,9 +208,9 @@ lag-tui --config /path/to/config.toml
 
 ## How it works
 
-Lag uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 device code flow via Microsoft Entra ID — Lag displays a code that you enter at `https://microsoft.com/devicelogin` to sign in.
+Trams uses the [Microsoft Graph API](https://learn.microsoft.com/en-us/graph/overview) (free tier only, no paid/metered endpoints) to interact with Teams. Authentication uses the OAuth2 device code flow via Microsoft Entra ID — Trams displays a code that you enter at `https://microsoft.com/devicelogin` to sign in.
 
-For real-time notifications, Lag starts a local HTTP server and uses [cloudflared](https://github.com/cloudflare/cloudflared) to expose it via a temporary public URL. Microsoft Graph sends webhook notifications to this URL when new messages arrive. Subscriptions are automatically renewed and cleaned up on exit.
+For real-time notifications, Trams starts a local HTTP server and uses [cloudflared](https://github.com/cloudflare/cloudflared) to expose it via a temporary public URL. Microsoft Graph sends webhook notifications to this URL when new messages arrive. Subscriptions are automatically renewed and cleaned up on exit.
 
 ## License
 

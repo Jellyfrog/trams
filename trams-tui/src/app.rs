@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use lag_api::models::{Channel, Chat, Message, Team, User};
-use lag_api::GraphClient;
+use trams_api::models::{Channel, Chat, Message, Team, User};
+use trams_api::GraphClient;
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
 
@@ -700,7 +700,7 @@ impl App {
     }
 
     /// Check if the current user sent the message at the given index.
-    pub fn is_own_message(&self, msg: &lag_api::models::Message) -> bool {
+    pub fn is_own_message(&self, msg: &trams_api::models::Message) -> bool {
         if let (Some(user), Some(from)) = (&self.user, &msg.from) {
             if let Some(ref msg_user) = from.user {
                 if let (Some(ref user_id), Some(ref msg_user_id)) = (&Some(user.id.clone()), &msg_user.id) {
@@ -743,7 +743,7 @@ impl App {
 
     /// Get the path for persisting read state.
     fn read_state_path() -> Option<PathBuf> {
-        dirs::cache_dir().map(|d| d.join("lag").join("read_state.json"))
+        dirs::cache_dir().map(|d| d.join("trams").join("read_state.json"))
     }
 
     /// Load persisted read state from disk.

@@ -1,4 +1,4 @@
-use lag_api::models::{Channel, Chat, ChatType, Team};
+use trams_api::models::{Channel, Chat, ChatType, Team};
 
 // We need to test the app module, but since it's in the binary crate,
 // we'll test the logic that can be extracted. For now, test the core types.
