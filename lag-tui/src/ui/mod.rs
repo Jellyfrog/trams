@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod help;
+pub mod image;
 pub mod input;
 pub mod layout;
 pub mod messages;

@@ -1,10 +1,18 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use lag_api::models::{Channel, Chat, Message, Team, User};
 use lag_api::GraphClient;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
+
+/// Cached image state for async loading.
+pub enum CachedImage {
+    Loading,
+    Ready(Vec<Line<'static>>),
+    Failed,
+}
 
 /// Which panel has focus.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +154,9 @@ pub struct App {
     // API client (set after auth).
     pub graph_client: Option<Arc<GraphClient>>,
 
+    // Image cache for inline GIF/image display.
+    pub image_cache: HashMap<String, CachedImage>,
+
     // Config / auth state for startup flow.
     pub config_path: String,
     pub auth_message: Option<String>,
@@ -218,6 +229,7 @@ impl App {
             area_messages: Rect::default(),
             area_input: Rect::default(),
             graph_client: None,
+            image_cache: HashMap::new(),
             config_path: String::new(),
             auth_message: None,
             auth_user_code: None,

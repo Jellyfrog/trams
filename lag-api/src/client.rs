@@ -131,6 +131,27 @@ impl GraphClient {
         }
     }
 
+    /// Fetch raw bytes from a URL (for images, files, etc.).
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let url = self.build_url(url);
+        let token = self.auth.access_token().await?;
+
+        let resp = self.http.get(&url).bearer_auth(&token).send().await?;
+        let status = resp.status();
+        debug!("GET (bytes) {url} -> {status}");
+
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            debug!("GET (bytes) {url} response body: {body}");
+            return Err(LagError::GraphApi {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+
+        Ok(resp.bytes().await?.to_vec())
+    }
+
     /// Fetch all pages of a paginated response.
     pub async fn get_all_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
         let mut items = Vec::new();

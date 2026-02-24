@@ -26,7 +26,8 @@ use ratatui::Terminal;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
-use crate::app::{ActiveConversation, App, AppMode, EditContext, Focus, ReplyContext, TeamNode, REACTION_TYPES};
+use crate::app::{ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode, REACTION_TYPES};
+use crate::ui::messages::extract_img_srcs;
 use crate::config::Config;
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
@@ -244,6 +245,9 @@ async fn post_auth_startup(
     let (notify_tx, mut notify_rx) = tokio::sync::mpsc::channel::<ChangeNotification>(64);
     spawn_notification_forwarder(event_rx, notify_tx);
 
+    // Image fetch channel for async image loading.
+    let (img_tx, mut img_rx) = tokio::sync::mpsc::channel::<(String, Option<Vec<u8>>)>(64);
+
     // Main event loop.
     let event_handler = EventHandler::new(Duration::from_millis(100));
 
@@ -253,15 +257,36 @@ async fn post_auth_startup(
         // Check for webhook notifications (non-blocking).
         while let Ok(notification) = notify_rx.try_recv() {
             handle_webhook_notification(app, &client, &sub_manager, &notification).await;
+            queue_image_fetches(app, &client, &img_tx);
+        }
+
+        // Drain completed image fetches (non-blocking).
+        while let Ok((url, maybe_bytes)) = img_rx.try_recv() {
+            match maybe_bytes {
+                Some(bytes) => {
+                    let max_width = app.area_messages.width.saturating_sub(6).max(20);
+                    match ui::image::image_to_halfblocks(&bytes, max_width) {
+                        Some(lines) => {
+                            app.image_cache.insert(url, CachedImage::Ready(lines));
+                        }
+                        None => {
+                            app.image_cache.insert(url, CachedImage::Failed);
+                        }
+                    }
+                }
+                None => {
+                    app.image_cache.insert(url, CachedImage::Failed);
+                }
+            }
         }
 
         match event_handler.next()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let action = resolve(key, &app.mode, &app.input_mode);
-                handle_action(app, &client, &sub_manager, terminal, action).await;
+                handle_action(app, &client, &sub_manager, terminal, &img_tx, action).await;
             }
             Event::Mouse(mouse) => {
-                handle_mouse(app, &client, &sub_manager, terminal, mouse).await;
+                handle_mouse(app, &client, &sub_manager, terminal, &img_tx, mouse).await;
             }
             Event::Resize(_, _) => {} // ratatui handles resize
             _ => {}
@@ -321,6 +346,7 @@ async fn handle_action(
     client: &GraphClient,
     sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     action: Action,
 ) {
     match action {
@@ -401,11 +427,11 @@ async fn handle_action(
             } else if app.mode == AppMode::ChannelSwitcher {
                 if let Some(conversation) = app.select_switcher_item() {
                     app.mode = AppMode::Normal;
-                    switch_conversation(app, client, sub_manager, terminal, conversation).await;
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
                 }
             } else if app.focus == Focus::Sidebar {
                 if let Some(conversation) = app.select_sidebar_item() {
-                    switch_conversation(app, client, sub_manager, terminal, conversation).await;
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
                 }
             }
         }
@@ -483,13 +509,13 @@ async fn handle_action(
         Action::NextChannel => {
             app.sidebar_down();
             if let Some(conversation) = app.select_sidebar_item() {
-                switch_conversation(app, client, sub_manager, terminal, conversation).await;
+                switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
             }
         }
         Action::PrevChannel => {
             app.sidebar_up();
             if let Some(conversation) = app.select_sidebar_item() {
-                switch_conversation(app, client, sub_manager, terminal, conversation).await;
+                switch_conversation(app, client, sub_manager, terminal, img_tx, conversation).await;
             }
         }
         Action::MessageSelectMode => {
@@ -704,6 +730,7 @@ async fn switch_conversation(
     client: &GraphClient,
     sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     conversation: ActiveConversation,
 ) {
     // Clear unread for the conversation we're switching to.
@@ -762,6 +789,9 @@ async fn switch_conversation(
             app.loading = false;
         }
     }
+
+    // Queue image fetches for any images in the loaded messages.
+    queue_image_fetches(app, &client, img_tx);
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> lag_api::Result<()> {
@@ -787,6 +817,7 @@ async fn handle_mouse(
     client: &GraphClient,
     sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     mouse: MouseEvent,
 ) {
     let col = mouse.column;
@@ -806,7 +837,7 @@ async fn handle_mouse(
                 if clicked_row < app.sidebar_items.len() {
                     app.sidebar_index = clicked_row;
                     if let Some(conversation) = app.select_sidebar_item() {
-                        switch_conversation(app, client, sub_manager, terminal, conversation)
+                        switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
                             .await;
                     }
                 }
@@ -1037,6 +1068,39 @@ fn extract_urls(content: &str) -> Vec<String> {
     }
 
     urls
+}
+
+/// Scan current messages for image URLs and spawn fetch tasks for any not yet cached.
+fn queue_image_fetches(
+    app: &mut App,
+    _client: &GraphClient,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
+) {
+    let graph_client = match app.graph_client.as_ref() {
+        Some(c) => c.clone(),
+        None => return,
+    };
+    for msg in &app.messages {
+        let html = msg
+            .body
+            .as_ref()
+            .and_then(|b| b.content.as_deref())
+            .unwrap_or("");
+        for url in extract_img_srcs(html) {
+            if app.image_cache.contains_key(&url) {
+                continue;
+            }
+            app.image_cache.insert(url.clone(), CachedImage::Loading);
+
+            let tx = img_tx.clone();
+            let fetch_url = url.clone();
+            let client = graph_client.clone();
+            tokio::spawn(async move {
+                let result = client.get_bytes(&fetch_url).await.ok();
+                let _ = tx.send((fetch_url, result)).await;
+            });
+        }
+    }
 }
 
 async fn subscription_renewal_loop(
