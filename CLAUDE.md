@@ -11,4 +11,4 @@ Trams is a terminal user interface for Microsoft Teams, built with Rust (ratatui
 
 ## Rules
 
-- Always run `cargo clippy` before committing and fix any warnings.
+- Always run `cargo fmt --all`, `cargo clippy`, and `cargo test` before committing and fix any warnings/failures.
