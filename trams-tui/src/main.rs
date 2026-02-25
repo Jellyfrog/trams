@@ -1339,6 +1339,16 @@ fn extract_urls(content: &str) -> Vec<String> {
         }
     }
 
+    // Extract src URLs from <img> and <video> tags.
+    for src in ui::messages::extract_img_srcs(content)
+        .into_iter()
+        .chain(ui::messages::extract_video_srcs(content))
+    {
+        if !urls.contains(&src) {
+            urls.push(src);
+        }
+    }
+
     // Also find bare URLs in the text.
     for word in content.split_whitespace() {
         // Strip HTML tags from the word.
