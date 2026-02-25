@@ -2,11 +2,11 @@ use chrono::Utc;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use trams_api::models::{
-    Attachment, Channel, Chat, ChatMember, ChatMessageReaction, Message, MessageBody, MessageFrom,
-    Team, User, UserIdentity,
+    Attachment, Channel, Chat, ChatMember, ChatMessageReaction, Mention, MentionedEntity, Message,
+    MessageBody, MessageFrom, Team, User, UserIdentity,
 };
 use trams_tui::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
-use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTeamNode};
+use trams_tui::capture::{self, CapturedConversation, CapturedState, CapturedTeamNode};
 
 /// Build a minimal `Message` with required fields.
 fn make_message(id: &str, sender_name: &str, body_text: &str, timestamp: &str) -> Message {
@@ -537,5 +537,195 @@ fn capture_state_round_trip() {
     assert_eq!(
         restored.conversations[0].messages[0].id,
         state.conversations[0].messages[0].id
+    );
+}
+
+#[test]
+fn anonymize_scrambles_pii() {
+    let real_user_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let real_name = "Alice Smith";
+    let real_email = "alice.smith@megacorp.com";
+
+    let team = CapturedTeamNode {
+        team: Team {
+            id: "real-team-guid".to_string(),
+            display_name: Some("Secret Project".to_string()),
+            description: Some("Top-secret description".to_string()),
+        },
+        channels: vec![Channel {
+            id: "real-channel-guid".to_string(),
+            display_name: Some("design-reviews".to_string()),
+            description: Some("Channel desc".to_string()),
+            membership_type: Some("standard".to_string()),
+            team_id: String::new(),
+        }],
+    };
+
+    let chats = vec![Chat {
+        id: "real-chat-guid".to_string(),
+        topic: Some("Sprint Planning".to_string()),
+        chat_type: None,
+        created_date_time: None,
+        last_updated_date_time: None,
+        members: vec![ChatMember {
+            id: Some("member-guid-1".to_string()),
+            display_name: Some(real_name.to_string()),
+            user_id: Some(real_user_id.to_string()),
+            email: Some(real_email.to_string()),
+            roles: vec!["owner".to_string()],
+        }],
+    }];
+
+    let mut msg = make_message(
+        "real-msg-guid",
+        real_name,
+        "Confidential message content here",
+        "2025-06-01T09:00:00Z",
+    );
+    // Set the sender's user ID to match the member for cross-ref testing.
+    msg.from.as_mut().unwrap().user.as_mut().unwrap().id = Some(real_user_id.to_string());
+    msg.subject = Some("Secret subject".to_string());
+    msg.attachments = vec![Attachment {
+        id: Some("att-real-guid".to_string()),
+        content_type: Some("application/pdf".to_string()),
+        name: Some("financials-q4.xlsx".to_string()),
+        content_url: Some("https://megacorp.sharepoint.com/secret/file".to_string()),
+    }];
+    msg.mentions = vec![Mention {
+        id: Some(0),
+        mention_text: Some(real_name.to_string()),
+        mentioned: Some(MentionedEntity {
+            user: Some(UserIdentity {
+                id: Some(real_user_id.to_string()),
+                display_name: Some(real_name.to_string()),
+                user_identity_type: None,
+            }),
+        }),
+    }];
+
+    let conv = CapturedConversation {
+        kind: "channel".to_string(),
+        id: "real-team-guid:real-channel-guid".to_string(),
+        name: "design-reviews".to_string(),
+        messages: vec![msg],
+    };
+
+    let mut state = CapturedState {
+        user: User {
+            id: real_user_id.to_string(),
+            display_name: Some(real_name.to_string()),
+            user_principal_name: Some(real_email.to_string()),
+            mail: Some(real_email.to_string()),
+        },
+        teams: vec![team],
+        chats,
+        conversations: vec![conv],
+    };
+
+    capture::anonymize(&mut state);
+
+    let json = serde_json::to_string(&state).unwrap();
+
+    // Original PII must not appear anywhere.
+    assert!(!json.contains(real_user_id), "User ID should be scrubbed");
+    assert!(!json.contains(real_name), "Display name should be scrubbed");
+    assert!(!json.contains(real_email), "Email should be scrubbed");
+    assert!(
+        !json.contains("Secret Project"),
+        "Team name should be scrubbed"
+    );
+    assert!(
+        !json.contains("Top-secret description"),
+        "Team description should be cleared"
+    );
+    assert!(
+        !json.contains("design-reviews"),
+        "Channel name should be scrubbed"
+    );
+    assert!(
+        !json.contains("Sprint Planning"),
+        "Chat topic should be scrubbed"
+    );
+    assert!(
+        !json.contains("Confidential message"),
+        "Message body should be scrubbed"
+    );
+    assert!(
+        !json.contains("Secret subject"),
+        "Message subject should be scrubbed"
+    );
+    assert!(
+        !json.contains("financials-q4.xlsx"),
+        "Attachment name should be scrubbed"
+    );
+    assert!(
+        !json.contains("megacorp.sharepoint.com"),
+        "Attachment URL should be scrubbed"
+    );
+    assert!(
+        !json.contains("real-team-guid"),
+        "Team ID should be scrubbed"
+    );
+    assert!(
+        !json.contains("real-channel-guid"),
+        "Channel ID should be scrubbed"
+    );
+    assert!(
+        !json.contains("real-chat-guid"),
+        "Chat ID should be scrubbed"
+    );
+    assert!(
+        !json.contains("real-msg-guid"),
+        "Message ID should be scrubbed"
+    );
+
+    // Cross-reference consistency: the user ID in the message sender should match
+    // the user ID in the chat member and the top-level user.
+    let anon_user_id = &state.user.id;
+    let msg_sender_id = state.conversations[0].messages[0]
+        .from
+        .as_ref()
+        .unwrap()
+        .user
+        .as_ref()
+        .unwrap()
+        .id
+        .as_ref()
+        .unwrap();
+    let chat_member_user_id = state.chats[0].members[0].user_id.as_ref().unwrap();
+    let mention_user_id = state.conversations[0].messages[0].mentions[0]
+        .mentioned
+        .as_ref()
+        .unwrap()
+        .user
+        .as_ref()
+        .unwrap()
+        .id
+        .as_ref()
+        .unwrap();
+
+    assert_eq!(
+        anon_user_id, msg_sender_id,
+        "User ID in message sender should match top-level user"
+    );
+    assert_eq!(
+        anon_user_id, chat_member_user_id,
+        "User ID in chat member should match top-level user"
+    );
+    assert_eq!(
+        anon_user_id, mention_user_id,
+        "User ID in mention should match top-level user"
+    );
+
+    // Structural fields should be preserved.
+    assert_eq!(state.conversations[0].kind, "channel");
+    assert_eq!(
+        state.conversations[0].messages[0].message_type,
+        Some("message".to_string())
+    );
+    assert_eq!(state.chats[0].members[0].roles, vec!["owner".to_string()]);
+    assert_eq!(
+        state.teams[0].channels[0].membership_type,
+        Some("standard".to_string())
     );
 }

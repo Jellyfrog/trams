@@ -56,6 +56,10 @@ struct Cli {
     /// Capture real API data (user, teams, channels, chats, messages) to a JSON file for offline rendering.
     #[arg(long)]
     capture: Option<String>,
+
+    /// Anonymize captured data (scramble names, IDs, message content).
+    #[arg(long, requires = "capture")]
+    anonymize: bool,
 }
 
 /// Result of background auth polling.
@@ -87,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
 
     // --capture mode: dump full state to JSON for offline rendering.
     if let Some(ref output_path) = cli.capture {
-        return capture_state(&config, output_path).await;
+        return capture_state(&config, output_path, cli.anonymize).await;
     }
 
     // Initialize terminal first — before any auth checks.
@@ -1505,7 +1509,11 @@ async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn capture_state(config: &Config, output_path: &str) -> anyhow::Result<()> {
+async fn capture_state(
+    config: &Config,
+    output_path: &str,
+    do_anonymize: bool,
+) -> anyhow::Result<()> {
     let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
     if !auth.load_cached_token().await? {
         anyhow::bail!("No cached token. Run trams normally first to authenticate.");
@@ -1595,12 +1603,17 @@ async fn capture_state(config: &Config, output_path: &str) -> anyhow::Result<()>
         }
     }
 
-    let state = CapturedState {
+    let mut state = CapturedState {
         user,
         teams: captured_teams,
         chats,
         conversations,
     };
+
+    if do_anonymize {
+        trams_tui::capture::anonymize(&mut state);
+        println!("Anonymized captured data.");
+    }
 
     let json = serde_json::to_string_pretty(&state)?;
     std::fs::write(output_path, &json)?;
