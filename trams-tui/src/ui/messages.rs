@@ -305,10 +305,13 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             // Render inline videos.
             let video_srcs = extract_video_srcs(&raw_content);
-            for _video_url in &video_srcs {
+            for video_url in &video_srcs {
                 lines.push(Line::from(vec![
                     Span::raw(format!("{indent}  ")),
-                    Span::styled("[Video]".to_string(), Style::default().fg(Color::Magenta)),
+                    Span::styled(
+                        format!("[Video {video_url}]"),
+                        Style::default().fg(Color::Magenta),
+                    ),
                 ]));
             }
 
