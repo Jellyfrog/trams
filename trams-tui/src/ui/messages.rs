@@ -304,12 +304,12 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
 
             // Render inline videos.
-            let video_srcs = extract_video_srcs(&raw_content);
-            for video_url in &video_srcs {
+            let video_infos = extract_video_info(&raw_content);
+            for info in &video_infos {
                 lines.push(Line::from(vec![
                     Span::raw(format!("{indent}  ")),
                     Span::styled(
-                        format!("[Video {video_url}]"),
+                        format!("[Video{}]", info),
                         Style::default().fg(Color::Magenta),
                     ),
                 ]));
@@ -626,6 +626,60 @@ pub fn extract_img_srcs(html: &str) -> Vec<String> {
 /// Extract video source URLs from HTML `<video>` tags.
 pub fn extract_video_srcs(html: &str) -> Vec<String> {
     extract_tag_srcs(html, "video")
+}
+
+/// Extract video info strings from `<video>` tags (duration if available).
+fn extract_video_info(html: &str) -> Vec<String> {
+    let mut infos = Vec::new();
+    let needle = "<video ";
+    let mut search = html;
+    while let Some(pos) = search.find(needle) {
+        let rest = &search[pos..];
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..tag_end];
+
+        let mut label = String::new();
+        // Extract data-duration="PT33S" -> "0:33"
+        if let Some(dur_pos) = tag.find("data-duration=\"") {
+            let val_start = dur_pos + 15;
+            if let Some(val_end) = tag[val_start..].find('"') {
+                let iso = &tag[val_start..val_start + val_end];
+                if let Some(formatted) = format_iso_duration(iso) {
+                    label = format!(" {formatted}");
+                }
+            }
+        }
+        infos.push(label);
+        search = &search[pos + needle.len()..];
+    }
+    infos
+}
+
+/// Format an ISO 8601 duration like "PT33S" or "PT1M5S" into "0:33" or "1:05".
+fn format_iso_duration(iso: &str) -> Option<String> {
+    let s = iso.strip_prefix("PT")?;
+    let mut minutes: u64 = 0;
+    let mut seconds: u64 = 0;
+    let mut num = String::new();
+    for c in s.chars() {
+        match c {
+            '0'..='9' => num.push(c),
+            'H' => {
+                minutes += num.parse::<u64>().unwrap_or(0) * 60;
+                num.clear();
+            }
+            'M' => {
+                minutes += num.parse::<u64>().unwrap_or(0);
+                num.clear();
+            }
+            'S' => {
+                seconds = num.parse::<u64>().unwrap_or(0);
+                num.clear();
+            }
+            _ => {}
+        }
+    }
+    Some(format!("{}:{:02}", minutes, seconds))
 }
 
 /// Naive HTML tag stripping for message display.
