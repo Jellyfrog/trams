@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::StatefulImage;
 
-use chrono::Local;
+use chrono::{Datelike, Local};
 use std::collections::HashMap;
 
 use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
@@ -90,6 +90,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                     "Today".to_string()
                 } else if msg_date == yesterday {
                     "Yesterday".to_string()
+                } else if msg_date.year() != today.year() {
+                    msg_date.format("%A, %B %-d, %Y").to_string()
                 } else {
                     msg_date.format("%A, %B %-d").to_string()
                 };
