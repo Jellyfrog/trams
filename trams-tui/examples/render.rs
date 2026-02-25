@@ -24,6 +24,10 @@ struct Cli {
     #[arg(long, default_value = "0")]
     conversation: usize,
 
+    /// Open a conversation by name (case-insensitive substring match).
+    #[arg(long)]
+    channel: Option<String>,
+
     /// List available conversations and exit.
     #[arg(long)]
     list: bool,
@@ -75,8 +79,34 @@ fn main() {
     app.chats = state.chats;
     app.rebuild_sidebar();
 
+    // Resolve conversation index: --channel name takes priority over --conversation index.
+    let conv_index = if let Some(ref name) = cli.channel {
+        let lower = name.to_lowercase();
+        match state
+            .conversations
+            .iter()
+            .position(|c| c.name.to_lowercase().contains(&lower))
+        {
+            Some(idx) => idx,
+            None => {
+                eprintln!("No conversation matching \"{name}\". Available:");
+                for (i, c) in state.conversations.iter().enumerate() {
+                    eprintln!(
+                        "  [{i}] ({}) {} — {} messages",
+                        c.kind,
+                        c.name,
+                        c.messages.len()
+                    );
+                }
+                std::process::exit(1);
+            }
+        }
+    } else {
+        cli.conversation
+    };
+
     // Set active conversation and messages.
-    if let Some(conv) = state.conversations.get(cli.conversation) {
+    if let Some(conv) = state.conversations.get(conv_index) {
         app.messages = conv.messages.clone();
         match conv.kind.as_str() {
             "channel" => {
@@ -97,7 +127,7 @@ fn main() {
     } else if !state.conversations.is_empty() {
         eprintln!(
             "Conversation index {} out of range (0..{})",
-            cli.conversation,
+            conv_index,
             state.conversations.len()
         );
         std::process::exit(1);

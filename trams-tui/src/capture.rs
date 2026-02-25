@@ -143,6 +143,7 @@ impl Anonymizer {
             }
             let n = i + 1;
             att.name = Some(format!("file-{n}.dat"));
+            att.content = None;
             att.content_url = Some(format!("https://example.com/file-{n}"));
         }
 

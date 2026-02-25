@@ -378,6 +378,7 @@ fn render_message_with_attachment() {
     msg.attachments = vec![Attachment {
         id: Some("att-1".to_string()),
         content_type: Some("application/pdf".to_string()),
+        content: None,
         name: Some("report.pdf".to_string()),
         content_url: Some("https://example.com/report.pdf".to_string()),
     }];
@@ -588,6 +589,7 @@ fn anonymize_scrambles_pii() {
     msg.attachments = vec![Attachment {
         id: Some("att-real-guid".to_string()),
         content_type: Some("application/pdf".to_string()),
+        content: None,
         name: Some("financials-q4.xlsx".to_string()),
         content_url: Some("https://megacorp.sharepoint.com/secret/file".to_string()),
     }];

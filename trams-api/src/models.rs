@@ -149,6 +149,7 @@ pub struct MentionedEntity {
 pub struct Attachment {
     pub id: Option<String>,
     pub content_type: Option<String>,
+    pub content: Option<String>,
     pub name: Option<String>,
     pub content_url: Option<String>,
 }
