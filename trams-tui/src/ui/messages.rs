@@ -303,6 +303,15 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
             }
 
+            // Render inline videos.
+            let video_srcs = extract_video_srcs(&raw_content);
+            for _video_url in &video_srcs {
+                lines.push(Line::from(vec![
+                    Span::raw(format!("{indent}  ")),
+                    Span::styled("[Video]".to_string(), Style::default().fg(Color::Magenta)),
+                ]));
+            }
+
             // Render attachments if present.
             for att in &msg.attachments {
                 let is_card = att
@@ -500,12 +509,13 @@ fn extract_card_title(att: &Attachment) -> String {
         .to_string()
 }
 
-/// Extract image source URLs from HTML `<img>` tags.
-pub fn extract_img_srcs(html: &str) -> Vec<String> {
+/// Extract `src` URLs from HTML tags matching a given tag name (e.g. `img`, `video`).
+fn extract_tag_srcs(html: &str, tag_name: &str) -> Vec<String> {
     let mut urls = Vec::new();
+    let needle = format!("<{tag_name} ");
     let mut search = html;
-    while let Some(img_pos) = search.find("<img ") {
-        let rest = &search[img_pos..];
+    while let Some(pos) = search.find(&needle) {
+        let rest = &search[pos..];
         let tag_end = rest.find('>').unwrap_or(rest.len());
         let tag = &rest[..tag_end];
 
@@ -513,16 +523,25 @@ pub fn extract_img_srcs(html: &str) -> Vec<String> {
             let val_start = src_pos + 5;
             if let Some(val_end) = tag[val_start..].find('"') {
                 let url = &tag[val_start..val_start + val_end];
-                // Only include absolute URLs (skip relative hosted content refs).
                 if url.starts_with("https://") || url.starts_with("http://") {
                     urls.push(url.to_string());
                 }
             }
         }
 
-        search = &search[img_pos + 5..];
+        search = &search[pos + needle.len()..];
     }
     urls
+}
+
+/// Extract image source URLs from HTML `<img>` tags.
+pub fn extract_img_srcs(html: &str) -> Vec<String> {
+    extract_tag_srcs(html, "img")
+}
+
+/// Extract video source URLs from HTML `<video>` tags.
+pub fn extract_video_srcs(html: &str) -> Vec<String> {
+    extract_tag_srcs(html, "video")
 }
 
 /// Naive HTML tag stripping for message display.
