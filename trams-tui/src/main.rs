@@ -1,8 +1,10 @@
-mod app;
-mod config;
 mod event;
 mod keybindings;
-mod ui;
+
+use trams_tui::app;
+use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTeamNode};
+use trams_tui::config;
+use trams_tui::ui;
 
 use std::io;
 use std::sync::Arc;
@@ -26,14 +28,14 @@ use trams_api::{
     SubscriptionTarget,
 };
 
-use crate::app::{
+use crate::event::{Event, EventHandler};
+use crate::keybindings::{resolve, Action};
+use app::{
     ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode,
     REACTION_TYPES,
 };
-use crate::config::Config;
-use crate::event::{Event, EventHandler};
-use crate::keybindings::{resolve, Action};
-use crate::ui::messages::extract_img_srcs;
+use config::Config;
+use ui::messages::extract_img_srcs;
 
 #[derive(Parser)]
 #[command(name = "trams", about = "Terminal UI for Microsoft Teams")]
@@ -50,6 +52,10 @@ struct Cli {
     /// Format: "team_id:channel_id" for channels, or "chat_id" for chats.
     #[arg(long)]
     dump: Option<String>,
+
+    /// Capture real API data (user, teams, channels, chats, messages) to a JSON file for offline rendering.
+    #[arg(long)]
+    capture: Option<String>,
 }
 
 /// Result of background auth polling.
@@ -77,6 +83,11 @@ async fn main() -> anyhow::Result<()> {
     // --dump mode: fetch messages and print debug info, then exit.
     if let Some(ref target) = cli.dump {
         return dump_messages(&config, target).await;
+    }
+
+    // --capture mode: dump full state to JSON for offline rendering.
+    if let Some(ref output_path) = cli.capture {
+        return capture_state(&config, output_path).await;
     }
 
     // Initialize terminal first — before any auth checks.
@@ -1490,6 +1501,113 @@ async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
         );
         println!();
     }
+
+    Ok(())
+}
+
+async fn capture_state(config: &Config, output_path: &str) -> anyhow::Result<()> {
+    let auth = Arc::new(AuthManager::new(&config.client_id, &config.tenant_id));
+    if !auth.load_cached_token().await? {
+        anyhow::bail!("No cached token. Run trams normally first to authenticate.");
+    }
+    let client = Arc::new(GraphClient::new(auth));
+
+    // Fetch user, teams, and chats in parallel.
+    let (user_result, teams_result, chats_result) =
+        tokio::join!(client.me(), client.list_joined_teams(), client.list_chats(),);
+
+    let user = user_result?;
+    let teams = teams_result?;
+    let chats = chats_result.unwrap_or_default();
+
+    println!(
+        "Fetched user: {}",
+        user.display_name.as_deref().unwrap_or("?")
+    );
+    println!("Fetched {} teams, {} chats", teams.len(), chats.len());
+
+    // Fetch channels for all teams in parallel.
+    let mut channel_tasks = tokio::task::JoinSet::new();
+    for (i, team) in teams.iter().enumerate() {
+        let team_id = team.id.clone();
+        let c = client.clone();
+        channel_tasks.spawn(async move {
+            let channels = c.list_channels(&team_id).await.unwrap_or_default();
+            (i, channels)
+        });
+    }
+
+    let mut team_channels: Vec<(usize, Vec<_>)> = Vec::new();
+    while let Some(Ok(result)) = channel_tasks.join_next().await {
+        team_channels.push(result);
+    }
+    team_channels.sort_by_key(|(i, _)| *i);
+
+    let captured_teams: Vec<CapturedTeamNode> = teams
+        .into_iter()
+        .zip(team_channels)
+        .map(|(team, (_, channels))| CapturedTeamNode { team, channels })
+        .collect();
+
+    // Fetch messages for first 3 channels + first 3 chats.
+    let mut conversations = Vec::new();
+
+    let mut channel_list: Vec<(String, String, String)> = Vec::new();
+    for node in &captured_teams {
+        for ch in &node.channels {
+            let name = ch.display_name.clone().unwrap_or_else(|| "unknown".into());
+            channel_list.push((node.team.id.clone(), ch.id.clone(), name));
+        }
+    }
+
+    for (team_id, channel_id, name) in channel_list.iter().take(3) {
+        println!("Fetching messages for channel: {name}");
+        match client.list_channel_messages(team_id, channel_id).await {
+            Ok(messages) => {
+                conversations.push(CapturedConversation {
+                    kind: "channel".into(),
+                    id: format!("{team_id}:{channel_id}"),
+                    name: name.clone(),
+                    messages,
+                });
+            }
+            Err(e) => {
+                eprintln!("  Failed to fetch channel {name}: {e}");
+            }
+        }
+    }
+
+    for chat in chats.iter().take(3) {
+        let name = chat.topic.as_deref().unwrap_or("chat");
+        println!("Fetching messages for chat: {name}");
+        match client.list_chat_messages(&chat.id).await {
+            Ok(messages) => {
+                conversations.push(CapturedConversation {
+                    kind: "chat".into(),
+                    id: chat.id.clone(),
+                    name: name.to_string(),
+                    messages,
+                });
+            }
+            Err(e) => {
+                eprintln!("  Failed to fetch chat {name}: {e}");
+            }
+        }
+    }
+
+    let state = CapturedState {
+        user,
+        teams: captured_teams,
+        chats,
+        conversations,
+    };
+
+    let json = serde_json::to_string_pretty(&state)?;
+    std::fs::write(output_path, &json)?;
+    println!(
+        "Captured state written to {output_path} ({} bytes)",
+        json.len()
+    );
 
     Ok(())
 }
