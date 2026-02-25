@@ -303,7 +303,17 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             // Render attachments if present.
             for att in &msg.attachments {
-                if let Some(ref name) = att.name {
+                let is_card = att
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|ct| ct.contains("card"));
+                if is_card {
+                    let label = extract_card_title(att);
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("{indent}  ")),
+                        Span::styled(format!("[CARD {label}]"), Style::default().fg(Color::Cyan)),
+                    ]));
+                } else if let Some(ref name) = att.name {
                     lines.push(Line::from(vec![
                         Span::raw(format!("{indent}  ")),
                         Span::styled(format!("[@ {name}]"), Style::default().fg(Color::Magenta)),
@@ -447,6 +457,45 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     }
+}
+
+use trams_api::models::Attachment;
+
+/// Extract a display title from a card attachment's JSON content.
+fn extract_card_title(att: &Attachment) -> String {
+    if let Some(ref content) = att.content {
+        // The content is a JSON string; look for common card fields.
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
+            // O365 connector cards use "title" or "summary".
+            if let Some(title) = v
+                .get("title")
+                .or_else(|| v.get("summary"))
+                .and_then(|t| t.as_str())
+            {
+                if !title.is_empty() {
+                    return title.to_string();
+                }
+            }
+            // Adaptive cards may have a "body" array with a text element.
+            if let Some(body) = v.get("body").and_then(|b| b.as_array()) {
+                for elem in body {
+                    if let Some(text) = elem.get("text").and_then(|t| t.as_str()) {
+                        if !text.is_empty() {
+                            return text.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fall back to content type name.
+    att.content_type
+        .as_deref()
+        .unwrap_or("card")
+        .rsplit('.')
+        .next()
+        .unwrap_or("card")
+        .to_string()
 }
 
 /// Extract image source URLs from HTML `<img>` tags.
