@@ -217,8 +217,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             let content_lines: Vec<&str> = content.split('\n').collect();
             for (li, line_text) in content_lines.iter().enumerate() {
                 let trimmed = line_text.trim();
-                if trimmed.is_empty() && li > 0 {
-                    continue; // skip empty lines between items
+                if trimmed.is_empty() {
+                    continue; // skip empty lines
                 }
                 let mut spans = vec![
                     Span::raw(format!("{indent}  ")),
