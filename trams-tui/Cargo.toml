@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 description = "Terminal user interface for Microsoft Teams"
 
+[lib]
+name = "trams_tui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "trams"
 path = "src/main.rs"
