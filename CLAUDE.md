@@ -21,6 +21,9 @@ Use the capture + render harness to verify TUI rendering without running the ful
 # Capture live data (requires prior authentication)
 cargo run --bin trams -- --capture fixture.json
 
+# Capture and anonymize data for safe sharing
+cargo run --bin trams -- --capture fixture.json --anonymize
+
 # Render captured data to terminal text
 cargo run --example render -- fixture.json
 
