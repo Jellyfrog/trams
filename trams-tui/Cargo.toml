@@ -33,3 +33,4 @@ base64 = "0.22"
 image = { workspace = true }
 ratatui-image = { workspace = true }
 notify-rust = "4"
+unicode-width = "0.2"
