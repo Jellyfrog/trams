@@ -384,6 +384,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 style = style.bg(Color::Rgb(40, 40, 60));
             }
 
+            let lines = wrap_lines(lines, inner_width as usize);
             items.push(ListItem::new(lines).style(style));
         }
     }
@@ -471,6 +472,86 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     }
+}
+
+use unicode_width::UnicodeWidthStr;
+
+/// Wrap lines that exceed `max_width` by splitting them into multiple lines.
+/// Continuation lines are indented with the same leading whitespace as the original.
+fn wrap_lines(lines: Vec<Line<'_>>, max_width: usize) -> Vec<Line<'_>> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        // Compute total display width across all spans.
+        let total_width: usize = line.spans.iter().map(|s| s.content.width()).sum();
+        if total_width <= max_width {
+            out.push(line);
+            continue;
+        }
+        // Flatten all spans into a single styled-char sequence, then re-split.
+        let mut chars: Vec<(char, Style)> = Vec::new();
+        for span in &line.spans {
+            let style = span.style;
+            for c in span.content.chars() {
+                chars.push((c, style));
+            }
+        }
+        // Determine indent: leading whitespace from the first span.
+        let indent: String = {
+            let first_content = &line.spans[0].content;
+            first_content
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .collect()
+        };
+        let indent_width = indent.width();
+
+        let mut col = 0;
+        let mut current_spans: Vec<Span> = Vec::new();
+        let mut current_text = String::new();
+        let mut current_style = chars.first().map(|(_, s)| *s).unwrap_or_default();
+        let mut first_line = true;
+
+        for (ch, style) in &chars {
+            let ch_width = unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(0);
+            let limit = if first_line {
+                max_width
+            } else {
+                max_width.saturating_sub(indent_width)
+            };
+            if col + ch_width > limit && col > 0 {
+                // Flush current span and emit line.
+                if !current_text.is_empty() {
+                    current_spans.push(Span::styled(
+                        std::mem::take(&mut current_text),
+                        current_style,
+                    ));
+                }
+                out.push(Line::from(current_spans));
+                current_spans = vec![Span::raw(indent.clone())];
+                col = indent_width;
+                first_line = false;
+            }
+            if *style != current_style {
+                if !current_text.is_empty() {
+                    current_spans.push(Span::styled(
+                        std::mem::take(&mut current_text),
+                        current_style,
+                    ));
+                }
+                current_style = *style;
+            }
+            current_text.push(*ch);
+            col += ch_width;
+        }
+        // Flush remainder.
+        if !current_text.is_empty() {
+            current_spans.push(Span::styled(current_text, current_style));
+        }
+        if !current_spans.is_empty() {
+            out.push(Line::from(current_spans));
+        }
+    }
+    out
 }
 
 use trams_api::models::Attachment;
