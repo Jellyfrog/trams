@@ -19,20 +19,36 @@ struct SendMessageBody {
 /// Message operations for channels and chats.
 impl GraphClient {
     /// List recent messages in a team channel, including thread replies.
+    /// Returns `(messages, next_link)` for pagination.
     pub async fn list_channel_messages(
         &self,
         team_id: &str,
         channel_id: &str,
-    ) -> Result<Vec<Message>> {
+    ) -> Result<(Vec<Message>, Option<String>)> {
         let resp: GraphResponse<Message> = self
             .get(&format!(
                 "/teams/{team_id}/channels/{channel_id}/messages?$top=50&$expand=replies"
             ))
             .await?;
 
-        // Flatten: each top-level message followed by its replies sorted by time.
-        let mut all_messages = Vec::with_capacity(resp.value.len());
-        for mut msg in resp.value {
+        let next_link = resp.next_link;
+        Ok((Self::flatten_channel_messages(resp.value), next_link))
+    }
+
+    /// Load the next page of channel messages using a pagination link.
+    pub async fn load_more_channel_messages(
+        &self,
+        next_link: &str,
+    ) -> Result<(Vec<Message>, Option<String>)> {
+        let resp: GraphResponse<Message> = self.get(next_link).await?;
+        let next_link = resp.next_link;
+        Ok((Self::flatten_channel_messages(resp.value), next_link))
+    }
+
+    /// Flatten: each top-level message followed by its replies sorted by time.
+    fn flatten_channel_messages(messages: Vec<Message>) -> Vec<Message> {
+        let mut all_messages = Vec::with_capacity(messages.len());
+        for mut msg in messages {
             let mut replies = std::mem::take(&mut msg.replies);
             all_messages.push(msg);
             if !replies.is_empty() {
@@ -40,8 +56,7 @@ impl GraphClient {
                 all_messages.extend(replies);
             }
         }
-
-        Ok(all_messages)
+        all_messages
     }
 
     /// List replies to a specific channel message.
@@ -101,11 +116,24 @@ impl GraphClient {
     }
 
     /// List recent messages in a chat.
-    pub async fn list_chat_messages(&self, chat_id: &str) -> Result<Vec<Message>> {
+    /// Returns `(messages, next_link)` for pagination.
+    pub async fn list_chat_messages(
+        &self,
+        chat_id: &str,
+    ) -> Result<(Vec<Message>, Option<String>)> {
         let resp: GraphResponse<Message> = self
             .get(&format!("/chats/{chat_id}/messages?$top=50"))
             .await?;
-        Ok(resp.value)
+        Ok((resp.value, resp.next_link))
+    }
+
+    /// Load the next page of chat messages using a pagination link.
+    pub async fn load_more_chat_messages(
+        &self,
+        next_link: &str,
+    ) -> Result<(Vec<Message>, Option<String>)> {
+        let resp: GraphResponse<Message> = self.get(next_link).await?;
+        Ok((resp.value, resp.next_link))
     }
 
     /// Send a message to a chat.
