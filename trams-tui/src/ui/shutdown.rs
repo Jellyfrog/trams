@@ -7,13 +7,17 @@ use ratatui::Frame;
 use crate::app::App;
 
 pub fn render(frame: &mut Frame, app: &App) {
-    if !app.shutting_down {
+    let (title, message) = if app.shutting_down {
+        ("Shutting down", "Unregistering subscriptions...")
+    } else if let Some(ref status) = app.startup_status {
+        ("Starting up", status.as_str())
+    } else {
         return;
-    }
+    };
 
     let area = frame.area();
 
-    let width = 40u16.min(area.width.saturating_sub(4));
+    let width = 44u16.min(area.width.saturating_sub(4));
     let height = 6u16.min(area.height.saturating_sub(2));
 
     let vertical = Layout::default()
@@ -39,14 +43,14 @@ pub fn render(frame: &mut Frame, app: &App) {
     frame.render_widget(Clear, popup_area);
 
     let block = Block::default()
-        .title(" Shutting down ")
+        .title(format!(" {title} "))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
 
     let lines = vec![
         Line::from(""),
         Line::from(vec![Span::styled(
-            "  Unregistering subscriptions...",
+            format!("  {message}"),
             Style::default().fg(Color::Yellow),
         )]),
     ];
