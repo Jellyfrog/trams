@@ -65,7 +65,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let mut visible = app.visible_messages();
-    if app.newest_bottom {
+    if !app.newest_bottom {
         visible.reverse();
     }
 

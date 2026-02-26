@@ -435,9 +435,15 @@ async fn handle_action(
                     Focus::Sidebar => app.sidebar_up(),
                     Focus::Messages => {
                         if let Some(sel) = app.selected_message.as_mut() {
-                            if *sel > 0 {
-                                *sel -= 1;
+                            if app.newest_bottom {
+                                if *sel > 0 {
+                                    *sel -= 1;
+                                }
+                            } else if *sel + 1 < app.messages.len() {
+                                *sel += 1;
                             }
+                        } else {
+                            app.scroll_up(1);
                         }
                     }
                 }
@@ -453,9 +459,15 @@ async fn handle_action(
                     Focus::Sidebar => app.sidebar_down(),
                     Focus::Messages => {
                         if let Some(sel) = app.selected_message.as_mut() {
-                            if *sel + 1 < app.messages.len() {
-                                *sel += 1;
+                            if app.newest_bottom {
+                                if *sel + 1 < app.messages.len() {
+                                    *sel += 1;
+                                }
+                            } else if *sel > 0 {
+                                *sel -= 1;
                             }
+                        } else {
+                            app.scroll_down(1);
                         }
                     }
                 }
@@ -639,10 +651,10 @@ async fn handle_action(
             };
         }
         Action::PageUp => {
-            app.message_scroll = app.message_scroll.saturating_add(10);
+            app.scroll_up(10);
         }
         Action::PageDown => {
-            app.message_scroll = app.message_scroll.saturating_sub(10);
+            app.scroll_down(10);
         }
         Action::ChannelSwitcher => {
             app.mode = AppMode::ChannelSwitcher;
@@ -1071,7 +1083,7 @@ async fn handle_mouse(
                 && row >= app.area_messages.y
                 && row < app.area_messages.y + app.area_messages.height
             {
-                app.message_scroll = app.message_scroll.saturating_add(3);
+                app.scroll_up(3);
             }
             // Scroll in sidebar area.
             else if col >= app.area_sidebar.x
@@ -1089,7 +1101,7 @@ async fn handle_mouse(
                 && row >= app.area_messages.y
                 && row < app.area_messages.y + app.area_messages.height
             {
-                app.message_scroll = app.message_scroll.saturating_sub(3);
+                app.scroll_down(3);
             }
             // Scroll in sidebar area.
             else if col >= app.area_sidebar.x
