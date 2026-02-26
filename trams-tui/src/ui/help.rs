@@ -49,6 +49,8 @@ pub fn render(frame: &mut Frame, app: &App) {
         help_line("    Ctrl+Q", "Quit", key_style, desc_style),
         help_line("    Ctrl+H", "Toggle help", key_style, desc_style),
         help_line("    Tab", "Switch focus", key_style, desc_style),
+        help_line("    Ctrl+E", "Set status", key_style, desc_style),
+        help_line("    Ctrl+D", "Debug overlay", key_style, desc_style),
         Line::from(""),
         Line::from(Span::styled("  NAVIGATION", header_style)),
         help_line("    j/\u{2193}", "Move down", key_style, desc_style),

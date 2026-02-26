@@ -58,6 +58,8 @@ pub enum Action {
     Help,
     /// Toggle debug overlay.
     Debug,
+    /// Open presence/status picker.
+    SetPresence,
     /// Edit the selected message.
     EditMessage,
     /// Delete the selected message.
@@ -92,6 +94,9 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
         return Action::Debug;
     }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('e') {
+        return Action::SetPresence;
+    }
 
     match mode {
         AppMode::Setup => Action::Quit, // any key exits
@@ -107,6 +112,7 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
         AppMode::ReactionPicker => resolve_reaction_picker(key),
+        AppMode::PresencePicker => resolve_presence_picker(key),
         AppMode::Help => resolve_help(key),
         AppMode::Debug => resolve_debug(key),
     }
@@ -204,6 +210,16 @@ fn resolve_reaction_picker(key: KeyEvent) -> Action {
 
 fn resolve_help(_key: KeyEvent) -> Action {
     Action::Back // any key closes help
+}
+
+fn resolve_presence_picker(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Enter) => Action::Select,
+        (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
+        (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
+        _ => Action::None,
+    }
 }
 
 fn resolve_debug(key: KeyEvent) -> Action {

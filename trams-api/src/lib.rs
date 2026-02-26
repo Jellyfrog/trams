@@ -4,6 +4,7 @@ pub mod client;
 pub mod error;
 pub mod messages;
 pub mod models;
+pub mod presence;
 pub mod subscriptions;
 pub mod teams;
 pub mod tunnel;

@@ -5,6 +5,7 @@ pub mod image;
 pub mod input;
 pub mod layout;
 pub mod messages;
+pub mod presence_picker;
 pub mod reaction_picker;
 pub mod setup;
 pub mod shutdown;
