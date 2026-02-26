@@ -65,7 +65,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let mut visible = app.visible_messages();
-    if !app.newest_bottom {
+    if app.newest_bottom {
         visible.reverse();
     }
 
@@ -394,28 +394,42 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let visible_height = area.height.saturating_sub(2) as usize;
     let total_lines: usize = item_heights.iter().sum();
-    let max_offset = total_lines.saturating_sub(visible_height);
-    let offset = if total_lines > visible_height {
+
+    // Convert to item-based offset for the List widget.
+    // Track the total height of items before the first visible item for overlay positioning.
+    let (items_offset, lines_scrolled) = if total_lines > visible_height {
         if app.newest_bottom {
-            max_offset.saturating_sub(app.message_scroll)
+            // Compute from the bottom to ensure newest messages are never clipped.
+            // Accumulate item heights in reverse until we fill the viewport plus
+            // the scroll offset (which represents lines scrolled toward older messages).
+            let target = visible_height + app.message_scroll;
+            let mut acc = 0usize;
+            let mut idx = item_heights.len();
+            for &h in item_heights.iter().rev() {
+                if acc + h > target {
+                    break;
+                }
+                idx -= 1;
+                acc += h;
+            }
+            (idx, total_lines - acc)
         } else {
-            max_offset.min(app.message_scroll)
+            let max_offset = total_lines.saturating_sub(visible_height);
+            let offset = max_offset.min(app.message_scroll);
+            let mut io = 0;
+            let mut ls = 0;
+            for &h in &item_heights {
+                if ls + h > offset {
+                    break;
+                }
+                ls += h;
+                io += 1;
+            }
+            (io, ls)
         }
     } else {
-        0
+        (0, 0)
     };
-
-    // Convert line-based offset to item-based offset for the List widget,
-    // and track the actual number of lines consumed for overlay positioning.
-    let mut items_offset = 0;
-    let mut lines_scrolled = 0;
-    for &h in &item_heights {
-        if lines_scrolled + h > offset {
-            break;
-        }
-        lines_scrolled += h;
-        items_offset += 1;
-    }
 
     // Map selected_message (original index) to items index for the list state.
     let mut state = ListState::default();
