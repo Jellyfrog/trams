@@ -358,6 +358,10 @@ async fn post_auth_startup(
         }
     }
 
+    // Show shutdown overlay while cleaning up.
+    app.shutting_down = true;
+    let _ = terminal.draw(|frame| ui::render(frame, app));
+
     // Save read state for the current conversation before exiting.
     let active_id = match &app.active {
         ActiveConversation::Channel { channel_id, .. } => Some(channel_id.clone()),

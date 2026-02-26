@@ -7,6 +7,7 @@ pub mod layout;
 pub mod messages;
 pub mod reaction_picker;
 pub mod setup;
+pub mod shutdown;
 pub mod sidebar;
 pub mod statusbar;
 pub mod switcher;
