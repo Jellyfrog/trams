@@ -445,7 +445,11 @@ async fn handle_action(
             };
         }
         Action::Up => {
-            if app.mode == AppMode::ChannelSwitcher {
+            if app.mode == AppMode::Debug {
+                if app.debug_sub_index > 0 {
+                    app.debug_sub_index -= 1;
+                }
+            } else if app.mode == AppMode::ChannelSwitcher {
                 if app.switcher_index > 0 {
                     app.switcher_index -= 1;
                 }
@@ -470,7 +474,11 @@ async fn handle_action(
             }
         }
         Action::Down => {
-            if app.mode == AppMode::ChannelSwitcher {
+            if app.mode == AppMode::Debug {
+                if app.debug_sub_index + 1 < app.debug_subs.len() {
+                    app.debug_sub_index += 1;
+                }
+            } else if app.mode == AppMode::ChannelSwitcher {
                 if app.switcher_index + 1 < app.switcher_results.len() {
                     app.switcher_index += 1;
                 }
@@ -730,36 +738,84 @@ async fn handle_action(
                 // Populate debug info.
                 let mut lines = Vec::new();
 
-                // Subscriptions.
-                let subs = sub_manager.list_active().await;
-                lines.push(format!("Subscriptions ({}):", subs.len()));
-                for (resource, expiry) in &subs {
-                    let expires_in = (*expiry - chrono::Utc::now()).num_minutes();
-                    lines.push(format!("  {resource}  (expires in {expires_in}m)"));
+                // User info.
+                if let Some(ref user) = app.user {
+                    lines.push(format!(
+                        "User: {}",
+                        user.display_name.as_deref().unwrap_or("?")
+                    ));
+                    lines.push(format!(
+                        "  {}",
+                        user.user_principal_name.as_deref().unwrap_or("?")
+                    ));
                 }
 
                 lines.push(String::new());
 
                 // Active conversation.
                 lines.push(format!("Active: {}", app.active_name()));
+                match &app.active {
+                    ActiveConversation::Channel {
+                        team_id,
+                        channel_id,
+                    } => {
+                        lines.push(format!("  team:    {team_id}"));
+                        lines.push(format!("  channel: {channel_id}"));
+                    }
+                    ActiveConversation::Chat { chat_id } => {
+                        lines.push(format!("  chat: {chat_id}"));
+                    }
+                    ActiveConversation::None => {}
+                }
+                lines.push(format!(
+                    "  Mode: {:?}  Focus: {:?}",
+                    app.previous_mode.as_ref().unwrap_or(&app.mode),
+                    app.focus
+                ));
 
-                // Stats.
-                lines.push(format!("Events received: {}", app.event_count));
-                lines.push(format!("Messages sent: {}", app.total_messages_sent));
-                if let Some(t) = app.last_event_time {
-                    let ago = (chrono::Utc::now() - t).num_seconds();
-                    lines.push(format!("Last event: {ago}s ago"));
+                lines.push(String::new());
+
+                // Message state.
+                lines.push(format!(
+                    "Messages: {}  Scroll: {}",
+                    app.messages.len(),
+                    app.message_scroll
+                ));
+                if let Some(sel) = app.selected_message {
+                    lines.push(format!("  Selected: {sel}"));
+                }
+                if app.messages_next_link.is_some() {
+                    lines.push("  More messages available (paginated)".into());
                 }
 
                 lines.push(String::new());
 
-                // Counts.
+                // Stats.
+                lines.push("Stats:".into());
+                lines.push(format!("  Events received: {}", app.event_count));
+                lines.push(format!("  Messages sent: {}", app.total_messages_sent));
+                if let Some(t) = app.last_event_time {
+                    let ago = (chrono::Utc::now() - t).num_seconds();
+                    lines.push(format!("  Last event: {ago}s ago"));
+                }
+
+                lines.push(String::new());
+
+                // Data counts.
                 lines.push(format!("Teams: {}", app.teams.len()));
                 let total_channels: usize = app.teams.iter().map(|t| t.channels.len()).sum();
-                lines.push(format!("Channels: {total_channels}"));
+                lines.push(format!("  Channels: {total_channels}"));
                 lines.push(format!("Chats: {}", app.chats.len()));
-                lines.push(format!("Messages loaded: {}", app.messages.len()));
-                lines.push(format!("Unread conversations: {}", app.unread.len()));
+                let total_unread: usize = app.unread.values().sum();
+                lines.push(format!(
+                    "Unread: {} conversations ({total_unread} total)",
+                    app.unread.len()
+                ));
+                lines.push(format!("Image cache: {} entries", app.image_cache.len()));
+
+                // Subscriptions (stored separately for interactive management).
+                app.debug_subs = sub_manager.list_active_detailed().await;
+                app.debug_sub_index = 0;
 
                 app.debug_lines = lines;
                 app.previous_mode = Some(app.mode.clone());
@@ -785,7 +841,17 @@ async fn handle_action(
             }
         }
         Action::DeleteMessage => {
-            if app.mode == AppMode::MessageSelect {
+            if app.mode == AppMode::Debug {
+                if let Some(sub) = app.debug_subs.get(app.debug_sub_index) {
+                    let sub_id = sub.0.clone();
+                    sub_manager.unsubscribe_one(client, &sub_id).await;
+                    app.debug_subs.remove(app.debug_sub_index);
+                    if app.debug_sub_index >= app.debug_subs.len() && app.debug_sub_index > 0 {
+                        app.debug_sub_index -= 1;
+                    }
+                    app.status_message = Some("Subscription removed".into());
+                }
+            } else if app.mode == AppMode::MessageSelect {
                 if let Some(idx) = app.selected_message {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
