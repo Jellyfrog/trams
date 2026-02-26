@@ -125,6 +125,7 @@ pub struct App {
     pub status_message: Option<String>,
     pub loading: bool,
     pub connected: bool,
+    pub shutting_down: bool,
 
     // Reply context.
     pub reply_context: Option<ReplyContext>,
@@ -243,6 +244,7 @@ impl App {
             status_message: None,
             loading: false,
             connected: false,
+            shutting_down: false,
             reply_context: None,
             edit_context: None,
             input_history: Vec::new(),
