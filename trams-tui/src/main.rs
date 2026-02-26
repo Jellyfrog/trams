@@ -302,6 +302,11 @@ async fn post_auth_startup(
     while app.running {
         terminal.draw(|frame| ui::render(frame, app))?;
 
+        // Load more messages when scrolled to the oldest loaded message.
+        if app.at_oldest_message && app.messages_next_link.is_some() && !app.loading_more {
+            load_more_messages(app, &client, terminal, &img_tx).await;
+        }
+
         // Check for webhook notifications (non-blocking).
         while let Ok(notification) = notify_rx.try_recv() {
             handle_webhook_notification(app, &client, &sub_manager, &notification).await;
@@ -436,11 +441,12 @@ async fn handle_action(
                     Focus::Messages => {
                         if let Some(sel) = app.selected_message.as_mut() {
                             if app.newest_bottom {
-                                if *sel > 0 {
-                                    *sel -= 1;
+                                // Messages are newest-first; higher index = older = visually up.
+                                if *sel + 1 < app.messages.len() {
+                                    *sel += 1;
                                 }
-                            } else if *sel + 1 < app.messages.len() {
-                                *sel += 1;
+                            } else if *sel > 0 {
+                                *sel -= 1;
                             }
                         } else {
                             app.scroll_up(1);
@@ -460,11 +466,12 @@ async fn handle_action(
                     Focus::Messages => {
                         if let Some(sel) = app.selected_message.as_mut() {
                             if app.newest_bottom {
-                                if *sel + 1 < app.messages.len() {
-                                    *sel += 1;
+                                // Messages are newest-first; lower index = newer = visually down.
+                                if *sel > 0 {
+                                    *sel -= 1;
                                 }
-                            } else if *sel > 0 {
-                                *sel -= 1;
+                            } else if *sel + 1 < app.messages.len() {
+                                *sel += 1;
                             }
                         } else {
                             app.scroll_down(1);
@@ -604,7 +611,11 @@ async fn handle_action(
         Action::MessageSelectMode => {
             if !app.messages.is_empty() {
                 app.mode = AppMode::MessageSelect;
-                app.selected_message = Some(app.messages.len().saturating_sub(1));
+                app.selected_message = if app.newest_bottom {
+                    Some(0) // index 0 = newest message, shown at bottom
+                } else {
+                    Some(app.messages.len().saturating_sub(1))
+                };
             }
         }
         Action::InsertChar(c) => {
@@ -905,6 +916,9 @@ async fn switch_conversation(
     app.messages.clear();
     app.message_scroll = 0;
     app.selected_message = None;
+    app.messages_next_link = None;
+    app.loading_more = false;
+    app.at_oldest_message = false;
     app.loading = true;
 
     // Draw immediately to show "Loading..." before the async fetch.
@@ -916,13 +930,14 @@ async fn switch_conversation(
             channel_id,
         } => {
             match client.list_channel_messages(team_id, channel_id).await {
-                Ok(msgs) => {
+                Ok((msgs, next_link)) => {
                     let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
                     debug!(
                         "Loaded {} channel messages, {with_reactions} with reactions",
                         msgs.len()
                     );
                     app.messages = msgs;
+                    app.messages_next_link = next_link;
                 }
                 Err(e) => {
                     app.status_message = Some(format!("Failed to load messages: {e}"));
@@ -945,13 +960,14 @@ async fn switch_conversation(
         }
         ActiveConversation::Chat { chat_id } => {
             match client.list_chat_messages(chat_id).await {
-                Ok(msgs) => {
+                Ok((msgs, next_link)) => {
                     let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
                     debug!(
                         "Loaded {} chat messages, {with_reactions} with reactions",
                         msgs.len()
                     );
                     app.messages = msgs;
+                    app.messages_next_link = next_link;
                 }
                 Err(e) => {
                     app.status_message = Some(format!("Failed to load messages: {e}"));
@@ -977,6 +993,48 @@ async fn switch_conversation(
     }
 
     // Queue image fetches for any images in the loaded messages.
+    queue_image_fetches(app, client, img_tx);
+}
+
+/// Load the next page of older messages for the active conversation.
+async fn load_more_messages(
+    app: &mut App,
+    client: &GraphClient,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
+) {
+    let next_link = match app.messages_next_link.take() {
+        Some(link) => link,
+        None => return,
+    };
+
+    app.loading_more = true;
+    app.at_oldest_message = false;
+    let _ = terminal.draw(|frame| ui::render(frame, app));
+
+    let result = match &app.active {
+        ActiveConversation::Channel { .. } => client.load_more_channel_messages(&next_link).await,
+        ActiveConversation::Chat { .. } => client.load_more_chat_messages(&next_link).await,
+        ActiveConversation::None => {
+            app.loading_more = false;
+            return;
+        }
+    };
+
+    match result {
+        Ok((msgs, new_next_link)) => {
+            debug!("Loaded {} older messages", msgs.len());
+            app.messages.extend(msgs);
+            app.messages_next_link = new_next_link;
+        }
+        Err(e) => {
+            app.status_message = Some(format!("Failed to load older messages: {e}"));
+            // Restore the link so the user can retry.
+            app.messages_next_link = Some(next_link);
+        }
+    }
+
+    app.loading_more = false;
     queue_image_fetches(app, client, img_tx);
 }
 
@@ -1181,14 +1239,16 @@ async fn handle_webhook_notification(
             team_id,
             channel_id,
         } => {
-            if let Ok(msgs) = client.list_channel_messages(team_id, channel_id).await {
+            if let Ok((msgs, next_link)) = client.list_channel_messages(team_id, channel_id).await {
                 app.messages = msgs;
+                app.messages_next_link = next_link;
             }
         }
         ActiveConversation::Chat { chat_id } => {
             let chat_id = chat_id.clone();
-            if let Ok(msgs) = client.list_chat_messages(&chat_id).await {
+            if let Ok((msgs, next_link)) = client.list_chat_messages(&chat_id).await {
                 app.messages = msgs;
+                app.messages_next_link = next_link;
             }
             app.bump_chat(&chat_id);
         }
@@ -1477,7 +1537,7 @@ async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
     }
     let client = GraphClient::new(auth);
 
-    let messages = if let Some((team_id, channel_id)) = target.split_once(':') {
+    let (messages, _next_link) = if let Some((team_id, channel_id)) = target.split_once(':') {
         println!("Fetching channel messages: team={team_id} channel={channel_id}");
         client.list_channel_messages(team_id, channel_id).await?
     } else {
@@ -1593,7 +1653,7 @@ async fn capture_state(
     for (team_id, channel_id, name) in channel_list.iter().take(3) {
         println!("Fetching messages for channel: {name}");
         match client.list_channel_messages(team_id, channel_id).await {
-            Ok(messages) => {
+            Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
                     kind: "channel".into(),
                     id: format!("{team_id}:{channel_id}"),
@@ -1611,7 +1671,7 @@ async fn capture_state(
         let name = chat.topic.as_deref().unwrap_or("chat");
         println!("Fetching messages for chat: {name}");
         match client.list_chat_messages(&chat.id).await {
-            Ok(messages) => {
+            Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
                     kind: "chat".into(),
                     id: chat.id.clone(),

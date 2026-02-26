@@ -70,12 +70,28 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let inner_width = area.width.saturating_sub(2); // account for borders
+
+    // Loading-more spinner at the top (oldest end) of the message list.
+    let loading_more_offset = if app.loading_more {
+        1usize // one extra item prepended
+    } else {
+        0
+    };
     let image_max_cols = inner_width.saturating_sub(4).max(10); // indent margin
 
     // Build items and track image overlay positions.
     let mut overlays: Vec<ImageOverlay> = Vec::new();
     let mut items: Vec<ListItem> = Vec::new();
-    // Map from visible message index to items index (accounting for date separators).
+
+    // If loading more messages, insert a spinner at the top.
+    if app.loading_more {
+        items.push(ListItem::new(Line::from(Span::styled(
+            "Loading older messages...",
+            Style::default().fg(Color::Yellow),
+        ))));
+    }
+
+    // Map from visible message index to items index (accounting for date separators and spinner).
     let mut msg_to_item: Vec<usize> = Vec::new();
     let mut prev_date: Option<chrono::NaiveDate> = None;
     let today = Local::now().date_naive();
@@ -431,6 +447,14 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         (0, 0)
     };
 
+    // Precompute at_oldest before dropping `visible`.
+    let at_oldest = if app.newest_bottom {
+        items_offset <= loading_more_offset
+    } else {
+        let max_offset = total_lines.saturating_sub(visible_height);
+        app.message_scroll >= max_offset && total_lines > visible_height
+    };
+
     // Map selected_message (original index) to items index for the list state.
     let mut state = ListState::default();
     if let Some(selected) = app.selected_message {
@@ -438,6 +462,10 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             state.select(Some(msg_to_item[vi]));
         }
     }
+    drop(visible);
+
+    // Set the flag now that `visible` is no longer borrowed.
+    app.at_oldest_message = at_oldest;
 
     let list = List::new(items).block(block);
 

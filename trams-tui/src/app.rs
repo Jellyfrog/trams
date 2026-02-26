@@ -108,6 +108,9 @@ pub struct App {
     // Message view state.
     pub message_scroll: usize,
     pub selected_message: Option<usize>,
+    pub messages_next_link: Option<String>,
+    pub loading_more: bool,
+    pub at_oldest_message: bool,
 
     // Input state.
     pub input_buffer: String,
@@ -229,6 +232,9 @@ impl App {
             sidebar_items: Vec::new(),
             message_scroll: 0,
             selected_message: None,
+            messages_next_link: None,
+            loading_more: false,
+            at_oldest_message: false,
             input_buffer: String::new(),
             input_cursor: 0,
             switcher_query: String::new(),
