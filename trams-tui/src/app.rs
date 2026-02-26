@@ -631,6 +631,24 @@ impl App {
         result
     }
 
+    /// Scroll up (toward older messages) by the given number of lines.
+    pub fn scroll_up(&mut self, lines: usize) {
+        if self.newest_bottom {
+            self.message_scroll = self.message_scroll.saturating_add(lines);
+        } else {
+            self.message_scroll = self.message_scroll.saturating_sub(lines);
+        }
+    }
+
+    /// Scroll down (toward newer messages) by the given number of lines.
+    pub fn scroll_down(&mut self, lines: usize) {
+        if self.newest_bottom {
+            self.message_scroll = self.message_scroll.saturating_sub(lines);
+        } else {
+            self.message_scroll = self.message_scroll.saturating_add(lines);
+        }
+    }
+
     /// Increment the unread count for a conversation and bump it to the top.
     pub fn mark_unread(&mut self, id: &str) {
         *self.unread.entry(id.to_string()).or_insert(0) += 1;
