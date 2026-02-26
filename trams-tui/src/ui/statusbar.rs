@@ -21,7 +21,20 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let status_indicator = if app.connected {
-        Span::styled("Connected", Style::default().fg(Color::Green))
+        if let Some(ref presence) = app.current_presence {
+            let (color, label) = match presence.as_str() {
+                "Available" => (Color::Green, "Available"),
+                "Busy" => (Color::Red, "Busy"),
+                "DoNotDisturb" => (Color::Red, "DND"),
+                "BeRightBack" => (Color::Yellow, "BRB"),
+                "Away" => (Color::Yellow, "Away"),
+                "Offline" => (Color::DarkGray, "Offline"),
+                _ => (Color::Green, "Online"),
+            };
+            Span::styled(label, Style::default().fg(color))
+        } else {
+            Span::styled("Connected", Style::default().fg(Color::Green))
+        }
     } else {
         Span::styled("Disconnected", Style::default().fg(Color::Red))
     };
@@ -93,6 +106,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::ChannelSwitcher => "SWITCH",
         AppMode::MessageSelect => "SELECT",
         AppMode::ReactionPicker => "REACT",
+        AppMode::PresencePicker => "STATUS",
         AppMode::Help => "HELP",
         AppMode::Debug => "DEBUG",
     };
@@ -105,6 +119,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::ChannelSwitcher => Color::Yellow,
         AppMode::MessageSelect => Color::Magenta,
         AppMode::ReactionPicker => Color::Yellow,
+        AppMode::PresencePicker => Color::Cyan,
         AppMode::Help => Color::Cyan,
         AppMode::Debug => Color::Yellow,
     };
@@ -116,6 +131,7 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
             "r: reply | e: edit | d: del | y: yank | o: url | E: emoji | c: collapse | Esc: exit"
         }
         AppMode::ReactionPicker => "\u{2190}/\u{2192}: choose | Enter: confirm | Esc: cancel",
+        AppMode::PresencePicker => "\u{2191}/\u{2193}: choose | Enter: set | Esc: cancel",
         _ => "Ctrl+H: help | Ctrl+Q: quit | Tab: focus | i: input | Ctrl+S: select msg",
     };
 

@@ -32,7 +32,7 @@ use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
 use app::{
     ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode,
-    REACTION_TYPES,
+    PRESENCE_TYPES, REACTION_TYPES,
 };
 use config::Config;
 use ui::messages::extract_img_srcs;
@@ -445,7 +445,11 @@ async fn handle_action(
             };
         }
         Action::Up => {
-            if app.mode == AppMode::Debug {
+            if app.mode == AppMode::PresencePicker {
+                if app.presence_index > 0 {
+                    app.presence_index -= 1;
+                }
+            } else if app.mode == AppMode::Debug {
                 if app.debug_sub_index > 0 {
                     app.debug_sub_index -= 1;
                 }
@@ -474,7 +478,11 @@ async fn handle_action(
             }
         }
         Action::Down => {
-            if app.mode == AppMode::Debug {
+            if app.mode == AppMode::PresencePicker {
+                if app.presence_index + 1 < PRESENCE_TYPES.len() {
+                    app.presence_index += 1;
+                }
+            } else if app.mode == AppMode::Debug {
                 if app.debug_sub_index + 1 < app.debug_subs.len() {
                     app.debug_sub_index += 1;
                 }
@@ -503,7 +511,32 @@ async fn handle_action(
             }
         }
         Action::Select => {
-            if app.mode == AppMode::ReactionPicker {
+            if app.mode == AppMode::PresencePicker {
+                let (label, availability, activity) = PRESENCE_TYPES[app.presence_index];
+                if availability.is_empty() {
+                    // "Reset" option — clear preferred presence.
+                    match client.clear_presence().await {
+                        Ok(()) => {
+                            app.current_presence = None;
+                            app.status_message = Some("Presence reset to automatic".into());
+                        }
+                        Err(e) => {
+                            app.status_message = Some(format!("Failed to reset presence: {e}"));
+                        }
+                    }
+                } else {
+                    match client.set_presence(availability, activity).await {
+                        Ok(()) => {
+                            app.current_presence = Some(availability.to_string());
+                            app.status_message = Some(format!("Status set to {label}"));
+                        }
+                        Err(e) => {
+                            app.status_message = Some(format!("Failed to set presence: {e}"));
+                        }
+                    }
+                }
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+            } else if app.mode == AppMode::ReactionPicker {
                 if let Some(msg_idx) = app.reaction_target.take() {
                     let (emoji, _) = REACTION_TYPES[app.reaction_index];
                     let resource_path = match &app.active {
@@ -561,6 +594,9 @@ async fn handle_action(
             }
             AppMode::ReactionPicker => {
                 app.mode = AppMode::MessageSelect;
+            }
+            AppMode::PresencePicker => {
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
             }
             AppMode::Help | AppMode::Debug => {
                 app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
@@ -721,6 +757,19 @@ async fn handle_action(
                     app.reaction_index = 0;
                     app.mode = AppMode::ReactionPicker;
                 }
+            }
+        }
+        Action::SetPresence => {
+            if app.mode == AppMode::PresencePicker {
+                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+            } else {
+                // Fetch current presence before showing the picker.
+                if let Ok(presence) = client.get_presence().await {
+                    app.current_presence = presence.availability;
+                }
+                app.presence_index = 0;
+                app.previous_mode = Some(app.mode.clone());
+                app.mode = AppMode::PresencePicker;
             }
         }
         Action::Help => {

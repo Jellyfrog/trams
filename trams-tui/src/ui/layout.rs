@@ -41,6 +41,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     // Overlays.
     super::switcher::render(frame, app);
     super::reaction_picker::render(frame, app);
+    super::presence_picker::render(frame, app);
     super::help::render(frame, app);
     super::debug::render(frame, app);
     super::setup::render(frame, app);

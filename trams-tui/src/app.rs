@@ -37,6 +37,7 @@ pub enum AppMode {
     ChannelSwitcher,
     MessageSelect,
     ReactionPicker,
+    PresencePicker,
     Help,
     Debug,
 }
@@ -62,6 +63,17 @@ pub const REACTION_TYPES: [(&str, &str); 6] = [
     ("\u{1f62e}", "surprised"),
     ("\u{1f622}", "sad"),
     ("\u{1f621}", "angry"),
+];
+
+/// Available presence statuses: (label, availability, activity).
+pub const PRESENCE_TYPES: [(&str, &str, &str); 7] = [
+    ("Available", "Available", "Available"),
+    ("Busy", "Busy", "Busy"),
+    ("Do Not Disturb", "DoNotDisturb", "DoNotDisturb"),
+    ("Be Right Back", "BeRightBack", "BeRightBack"),
+    ("Away", "Away", "Away"),
+    ("Offline", "Offline", "OffWork"),
+    ("Reset", "", ""),
 ];
 
 /// Sub-mode for input.
@@ -145,6 +157,10 @@ pub struct App {
     // Reaction picker state.
     pub reaction_target: Option<usize>,
     pub reaction_index: usize,
+
+    // Presence picker state.
+    pub presence_index: usize,
+    pub current_presence: Option<String>,
 
     // Unread tracking (conversation id -> unread count).
     pub unread: HashMap<String, usize>,
@@ -258,6 +274,8 @@ impl App {
             collapsed_threads: HashSet::new(),
             reaction_target: None,
             reaction_index: 0,
+            presence_index: 0,
+            current_presence: None,
             unread: HashMap::new(),
             last_read: HashMap::new(),
             last_event_time: None,
