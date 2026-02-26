@@ -245,8 +245,13 @@ async fn post_auth_startup(
     app.auth_error = None;
 
     // Start webhook infrastructure.
+    app.startup_status = Some("Starting webhook server...".into());
+    let _ = terminal.draw(|frame| ui::render(frame, app));
+
     let webhook_port = config.webhook_port;
     let tunnel = if config.enable_tunnel {
+        app.startup_status = Some("Starting tunnel...".into());
+        let _ = terminal.draw(|frame| ui::render(frame, app));
         Some(CloudflareTunnel::start(webhook_port).await?)
     } else {
         None
@@ -263,10 +268,15 @@ async fn post_auth_startup(
     trams_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
 
     // Load initial data.
+    app.startup_status = Some("Loading teams and chats...".into());
+    let _ = terminal.draw(|frame| ui::render(frame, app));
+
     if let Err(e) = load_initial_data(app, &client).await {
         app.status_message = Some(format!("Failed to load data: {e}"));
         error!("Failed to load initial data: {e}");
     }
+
+    app.startup_status = None;
 
     // Subscribe to user-level chat notifications.
     {
