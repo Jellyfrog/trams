@@ -107,7 +107,8 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
         AppMode::ReactionPicker => resolve_reaction_picker(key),
-        AppMode::Help | AppMode::Debug => resolve_help(key),
+        AppMode::Help => resolve_help(key),
+        AppMode::Debug => resolve_debug(key),
     }
 }
 
@@ -203,4 +204,14 @@ fn resolve_reaction_picker(key: KeyEvent) -> Action {
 
 fn resolve_help(_key: KeyEvent) -> Action {
     Action::Back // any key closes help
+}
+
+fn resolve_debug(key: KeyEvent) -> Action {
+    match (key.modifiers, key.code) {
+        (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
+        (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,
+        (KeyModifiers::NONE, KeyCode::Down | KeyCode::Char('j')) => Action::Down,
+        (KeyModifiers::NONE, KeyCode::Char('d')) => Action::DeleteMessage,
+        _ => Action::None,
+    }
 }

@@ -159,6 +159,9 @@ pub struct App {
 
     // Debug overlay data.
     pub debug_lines: Vec<String>,
+    /// Subscriptions shown in debug overlay: (id, resource, expiry).
+    pub debug_subs: Vec<(String, String, chrono::DateTime<Utc>)>,
+    pub debug_sub_index: usize,
 
     // Help/Debug mode: remember previous mode to restore on close.
     pub previous_mode: Option<AppMode>,
@@ -261,6 +264,8 @@ impl App {
             event_count: 0,
             total_messages_sent: 0,
             debug_lines: Vec::new(),
+            debug_subs: Vec::new(),
+            debug_sub_index: 0,
             previous_mode: None,
             area_sidebar: Rect::default(),
             area_messages: Rect::default(),

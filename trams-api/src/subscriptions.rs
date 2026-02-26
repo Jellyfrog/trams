@@ -226,6 +226,31 @@ impl SubscriptionManager {
             .collect()
     }
 
+    /// List active subscriptions with IDs, resource paths, and expiry times.
+    pub async fn list_active_detailed(&self) -> Vec<(String, String, chrono::DateTime<Utc>)> {
+        let subs = self.active.read().await;
+        subs.iter()
+            .map(|(target, sub)| {
+                (
+                    sub.id.clone().unwrap_or_default(),
+                    target.resource(),
+                    sub.expiration_date_time,
+                )
+            })
+            .collect()
+    }
+
+    /// Delete a single subscription by its ID from both the Graph API and internal state.
+    pub async fn unsubscribe_one(&self, client: &GraphClient, subscription_id: &str) {
+        if let Err(e) = client
+            .delete(&format!("/subscriptions/{subscription_id}"))
+            .await
+        {
+            warn!("Failed to delete subscription {subscription_id}: {e}");
+        }
+        self.remove_subscription(subscription_id).await;
+    }
+
     /// Subscribe to notification events.
     pub fn subscribe_events(&self) -> broadcast::Receiver<ChangeNotification> {
         self.event_tx.subscribe()
