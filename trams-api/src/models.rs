@@ -102,6 +102,17 @@ pub struct Message {
     pub reactions: Vec<ChatMessageReaction>,
 }
 
+impl Message {
+    /// Display name of whoever sent the message — a user, or the app that posted it.
+    pub fn sender_name(&self) -> Option<&str> {
+        let from = self.from.as_ref()?;
+        from.user
+            .as_ref()
+            .and_then(|u| u.display_name.as_deref())
+            .or_else(|| from.application.as_ref()?.display_name.as_deref())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MessageFrom {
     pub user: Option<UserIdentity>,

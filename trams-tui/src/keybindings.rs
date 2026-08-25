@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{AppMode, InputMode};
+use crate::app::AppMode;
 
 /// Actions that can be triggered by key bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,6 @@ pub enum Action {
     /// Send the current input message.
     SendMessage,
     /// Toggle multi-line input (Alt-e).
-    ToggleMultiLine,
     /// Insert a character into the input buffer.
     InsertChar(char),
     /// Delete character before cursor.
@@ -83,7 +82,7 @@ pub enum Action {
 }
 
 /// Resolve a key event to an action based on current app mode.
-pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action {
+pub fn resolve(key: KeyEvent, mode: &AppMode) -> Action {
     // Global bindings.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
         return Action::Quit;
@@ -108,7 +107,7 @@ pub fn resolve(key: KeyEvent, mode: &AppMode, input_mode: &InputMode) -> Action 
             }
         }
         AppMode::Normal => resolve_normal(key),
-        AppMode::Input => resolve_input(key, input_mode),
+        AppMode::Input => resolve_input(key),
         AppMode::ChannelSwitcher => resolve_switcher(key),
         AppMode::MessageSelect => resolve_message_select(key),
         AppMode::ReactionPicker => resolve_reaction_picker(key),
@@ -139,11 +138,10 @@ fn resolve_normal(key: KeyEvent) -> Action {
     }
 }
 
-fn resolve_input(key: KeyEvent, _input_mode: &InputMode) -> Action {
+fn resolve_input(key: KeyEvent) -> Action {
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Enter) => Action::SendMessage,
         (KeyModifiers::NONE, KeyCode::Esc) => Action::Back,
-        (KeyModifiers::ALT, KeyCode::Char('e')) => Action::ToggleMultiLine,
         (KeyModifiers::NONE, KeyCode::Backspace) => Action::Backspace,
         (KeyModifiers::NONE, KeyCode::Delete) => Action::Delete,
         (KeyModifiers::CONTROL, KeyCode::Left) => Action::WordLeft,

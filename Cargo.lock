@@ -4028,6 +4028,7 @@ dependencies = [
  "axum",
  "chrono",
  "dirs",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",

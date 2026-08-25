@@ -47,24 +47,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                     name, channel_id, ..
                 } => {
                     let unread_count = app.unread_count(channel_id);
-                    let (prefix, name_style, item_fg) = if unread_count > 0 {
-                        (
-                            Span::styled(
-                                format!("({unread_count}) "),
-                                Style::default().fg(Color::Rgb(255, 165, 0)),
-                            ),
-                            Style::default()
-                                .fg(Color::Rgb(255, 165, 0))
-                                .add_modifier(Modifier::BOLD),
-                            Style::default().fg(Color::Rgb(255, 165, 0)),
-                        )
-                    } else {
-                        (
-                            Span::raw("  "),
-                            Style::default(),
-                            Style::default().fg(Color::Gray),
-                        )
-                    };
+                    let (prefix, name_style, item_fg) = unread_decoration(unread_count);
                     let line = Line::from(vec![
                         prefix,
                         Span::styled("#", Style::default().fg(Color::DarkGray)),
@@ -83,24 +66,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
                 }
                 SidebarItem::Chat { name, chat_id, .. } => {
                     let unread_count = app.unread_count(chat_id);
-                    let (prefix, name_style, item_fg) = if unread_count > 0 {
-                        (
-                            Span::styled(
-                                format!("({unread_count}) "),
-                                Style::default().fg(Color::Rgb(255, 165, 0)),
-                            ),
-                            Style::default()
-                                .fg(Color::Rgb(255, 165, 0))
-                                .add_modifier(Modifier::BOLD),
-                            Style::default().fg(Color::Rgb(255, 165, 0)),
-                        )
-                    } else {
-                        (
-                            Span::raw("  "),
-                            Style::default(),
-                            Style::default().fg(Color::Gray),
-                        )
-                    };
+                    let (prefix, name_style, item_fg) = unread_decoration(unread_count);
                     let line = Line::from(vec![prefix, Span::styled(name.clone(), name_style)]);
                     (line, item_fg)
                 }
@@ -125,4 +91,23 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// Badge, name style and row style for a sidebar entry with `count` unread messages.
+fn unread_decoration(count: usize) -> (Span<'static>, Style, Style) {
+    const UNREAD: Color = Color::Rgb(255, 165, 0);
+
+    if count > 0 {
+        (
+            Span::styled(format!("({count}) "), Style::default().fg(UNREAD)),
+            Style::default().fg(UNREAD).add_modifier(Modifier::BOLD),
+            Style::default().fg(UNREAD),
+        )
+    } else {
+        (
+            Span::raw("  "),
+            Style::default(),
+            Style::default().fg(Color::Gray),
+        )
+    }
 }

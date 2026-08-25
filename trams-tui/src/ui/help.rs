@@ -1,7 +1,6 @@
-use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, AppMode};
@@ -13,28 +12,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let area = frame.area();
 
-    let width = 48u16.min(area.width.saturating_sub(4));
-    let height = 42u16.min(area.height.saturating_sub(2));
-
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(height),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(vertical[1]);
-
-    let popup_area = horizontal[1];
+    let popup_area = super::layout::centered_popup(area, 48, 42);
 
     let header_style = Style::default()
         .fg(Color::Cyan)
@@ -66,7 +44,6 @@ pub fn render(frame: &mut Frame, app: &App) {
         help_line("    Ctrl+S", "Message select mode", key_style, desc_style),
         help_line("    Enter", "Send message", key_style, desc_style),
         help_line("    Esc", "Cancel", key_style, desc_style),
-        help_line("    Alt+E", "Toggle multiline", key_style, desc_style),
         help_line(
             "    \u{2191}/\u{2193}",
             "Input history",
@@ -103,15 +80,13 @@ pub fn render(frame: &mut Frame, app: &App) {
         Line::from(Span::styled("       Press any key to close", dim_style)),
     ];
 
-    let block = Block::default()
-        .title(" Help (Ctrl+H) ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
-
-    let paragraph = Paragraph::new(lines).block(block);
-
-    frame.render_widget(Clear, popup_area);
-    frame.render_widget(paragraph, popup_area);
+    super::layout::render_popup(
+        frame,
+        popup_area,
+        " Help (Ctrl+H) ",
+        Color::Cyan,
+        Paragraph::new(lines),
+    );
 }
 
 fn help_line<'a>(key: &'a str, desc: &'a str, key_style: Style, desc_style: Style) -> Line<'a> {

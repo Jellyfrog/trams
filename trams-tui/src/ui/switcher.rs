@@ -1,4 +1,4 @@
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
@@ -12,7 +12,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
 
     let area = frame.area();
-    let popup = centered_rect(50, 50, area);
+    let popup = super::layout::centered_percent(area, 50, 50);
 
     // Clear the area behind the popup.
     frame.render_widget(Clear, popup);
@@ -65,25 +65,4 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let list = List::new(items);
     frame.render_widget(list, chunks[1]);
-}
-
-/// Return a centered `Rect` that is `percent_x`% wide and `percent_y`% tall.
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
 }

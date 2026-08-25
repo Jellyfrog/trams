@@ -1,11 +1,8 @@
 use chrono::Utc;
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 use trams_api::models::{
     Attachment, Channel, Chat, ChatMember, ChatMessageReaction, Mention, MentionedEntity, Message,
     MessageBody, MessageFrom, Team, User, UserIdentity,
 };
-use trams_tui::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
 use trams_tui::capture::{self, CapturedConversation, CapturedState, CapturedTeamNode};
 
 /// Build a minimal `Message` with required fields.
@@ -63,66 +60,7 @@ fn render_to_text(
     height: u16,
     conversation_idx: usize,
 ) -> Vec<String> {
-    let mut app = App::new();
-    app.user = Some(state.user);
-    app.mode = AppMode::Normal;
-    app.focus = Focus::Sidebar;
-    app.connected = true;
-    app.enable_images = false;
-
-    for node in &state.teams {
-        let mut channels = node.channels.clone();
-        for ch in &mut channels {
-            ch.team_id = node.team.id.clone();
-        }
-        app.teams.push(TeamNode {
-            team: node.team.clone(),
-            channels,
-            collapsed: false,
-        });
-    }
-
-    app.chats = state.chats;
-    app.rebuild_sidebar();
-
-    if let Some(conv) = state.conversations.get(conversation_idx) {
-        app.messages = conv.messages.clone();
-        match conv.kind.as_str() {
-            "channel" => {
-                if let Some((team_id, channel_id)) = conv.id.split_once(':') {
-                    app.active = ActiveConversation::Channel {
-                        team_id: team_id.to_string(),
-                        channel_id: channel_id.to_string(),
-                    };
-                }
-            }
-            "chat" => {
-                app.active = ActiveConversation::Chat {
-                    chat_id: conv.id.clone(),
-                };
-            }
-            _ => {}
-        }
-    }
-
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("Failed to create terminal");
-
-    terminal
-        .draw(|frame| trams_tui::ui::render(frame, &mut app))
-        .expect("Failed to render");
-
-    let buffer = terminal.backend().buffer();
-    let mut lines = Vec::new();
-    for y in 0..buffer.area.height {
-        let mut line = String::new();
-        for x in 0..buffer.area.width {
-            let cell = &buffer[(x, y)];
-            line.push_str(cell.symbol());
-        }
-        lines.push(line.trim_end().to_string());
-    }
-    lines
+    capture::render_to_lines(&mut state.into_app(conversation_idx), width, height)
 }
 
 /// Join all buffer lines into a single string for substring searching.
