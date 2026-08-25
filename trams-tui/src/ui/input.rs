@@ -49,14 +49,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             .messages
             .iter()
             .find(|m| m.id == ctx.message_id)
-            .and_then(|m| {
-                m.from.as_ref().and_then(|f| {
-                    f.user
-                        .as_ref()
-                        .and_then(|u| u.display_name.clone())
-                        .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
-                })
-            });
+            .and_then(|m| m.sender_name());
         match sender {
             Some(name) => format!(" Replying to {}... ", name),
             None => " Replying to thread... ".to_string(),

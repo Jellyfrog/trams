@@ -11,6 +11,7 @@ description = "A terminal user interface for Microsoft Teams"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["json", "form"] }

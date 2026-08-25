@@ -50,76 +50,45 @@ impl GraphClient {
 
     /// Make an authenticated POST request that expects 204 No Content.
     pub async fn post_no_content<B: serde::Serialize>(&self, path: &str, body: &B) -> Result<()> {
-        let url = self.build_url(path);
-        let token = self.auth.access_token().await?;
-
-        let resp = self
-            .http
-            .post(&url)
-            .bearer_auth(&token)
-            .json(body)
-            .send()
-            .await?;
-        let status = resp.status();
-        debug!("POST {url} -> {status}");
-
-        if status.is_success() || status == StatusCode::NO_CONTENT {
-            Ok(())
-        } else {
-            let body = resp.text().await.unwrap_or_default();
-            debug!("POST {url} response body: {body}");
-            Err(TramsError::GraphApi {
-                status: status.as_u16(),
-                message: body,
-            })
-        }
+        self.request_no_content(Method::POST, path, Some(body))
+            .await
     }
 
     /// Make an authenticated PATCH request that expects 204 No Content.
     pub async fn patch_no_content<B: serde::Serialize>(&self, path: &str, body: &B) -> Result<()> {
-        let url = self.build_url(path);
-        let token = self.auth.access_token().await?;
-
-        let resp = self
-            .http
-            .patch(&url)
-            .bearer_auth(&token)
-            .json(body)
-            .send()
-            .await?;
-        let status = resp.status();
-        debug!("PATCH {url} -> {status}");
-
-        if status.is_success() || status == StatusCode::NO_CONTENT {
-            Ok(())
-        } else {
-            let body = resp.text().await.unwrap_or_default();
-            debug!("PATCH {url} response body: {body}");
-            Err(TramsError::GraphApi {
-                status: status.as_u16(),
-                message: body,
-            })
-        }
+        self.request_no_content(Method::PATCH, path, Some(body))
+            .await
     }
 
     /// Make an authenticated DELETE request.
     pub async fn delete(&self, path: &str) -> Result<()> {
+        self.request_no_content(Method::DELETE, path, Option::<&()>::None)
+            .await
+    }
+
+    /// Send an authenticated request whose response body is discarded.
+    async fn request_no_content<B: serde::Serialize>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<()> {
         let url = self.build_url(path);
         let token = self.auth.access_token().await?;
 
-        let resp = self.http.delete(&url).bearer_auth(&token).send().await?;
+        let mut req = self.http.request(method.clone(), &url).bearer_auth(&token);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+
+        let resp = req.send().await?;
         let status = resp.status();
-        debug!("DELETE {url} -> {status}");
+        debug!("{method} {url} -> {status}");
 
         if status.is_success() || status == StatusCode::NO_CONTENT {
             Ok(())
         } else {
-            let body = resp.text().await.unwrap_or_default();
-            debug!("DELETE {url} response body: {body}");
-            Err(TramsError::GraphApi {
-                status: status.as_u16(),
-                message: body,
-            })
+            Err(Self::error_from(&method, &url, status, resp).await)
         }
     }
 
@@ -133,12 +102,7 @@ impl GraphClient {
         debug!("GET (bytes) {url} -> {status}");
 
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            debug!("GET (bytes) {url} response body: {body}");
-            return Err(TramsError::GraphApi {
-                status: status.as_u16(),
-                message: body,
-            });
+            return Err(Self::error_from(&Method::GET, &url, status, resp).await);
         }
 
         Ok(resp.bytes().await?.to_vec())
@@ -160,10 +124,7 @@ impl GraphClient {
 
             if !status.is_success() {
                 debug!("GET {url} response body: {body}");
-                return Err(TramsError::GraphApi {
-                    status: status.as_u16(),
-                    message: body,
-                });
+                return Err(Self::graph_err(status, body));
             }
 
             let page: GraphResponse<T> = serde_json::from_str(&body)?;
@@ -230,13 +191,29 @@ impl GraphClient {
 
             if !status.is_success() {
                 debug!("{method} {url} response body: {response_body}");
-                return Err(TramsError::GraphApi {
-                    status: status.as_u16(),
-                    message: response_body,
-                });
+                return Err(Self::graph_err(status, response_body));
             }
 
             return Ok(serde_json::from_str(&response_body)?);
+        }
+    }
+
+    /// Read the body of a failed response and turn it into a `GraphApi` error.
+    async fn error_from(
+        method: &Method,
+        url: &str,
+        status: StatusCode,
+        resp: reqwest::Response,
+    ) -> TramsError {
+        let body = resp.text().await.unwrap_or_default();
+        debug!("{method} {url} response body: {body}");
+        Self::graph_err(status, body)
+    }
+
+    fn graph_err(status: StatusCode, body: String) -> TramsError {
+        TramsError::GraphApi {
+            status: status.as_u16(),
+            message: body,
         }
     }
 

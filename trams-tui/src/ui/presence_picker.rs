@@ -1,7 +1,6 @@
-use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, AppMode, PRESENCE_TYPES};
@@ -13,28 +12,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let area = frame.area();
 
-    let width = 34u16.min(area.width.saturating_sub(4));
-    let height = (PRESENCE_TYPES.len() as u16 + 4).min(area.height.saturating_sub(2));
-
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(height),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(vertical[1]);
-
-    let popup_area = horizontal[1];
+    let popup_area = super::layout::centered_popup(area, 34, PRESENCE_TYPES.len() as u16 + 4);
 
     let mut lines: Vec<Line> = Vec::new();
 
@@ -73,25 +51,29 @@ pub fn render(frame: &mut Frame, app: &App) {
         Style::default().fg(Color::DarkGray),
     )));
 
-    let block = Block::default()
-        .title(" Set Status ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+    super::layout::render_popup(
+        frame,
+        popup_area,
+        " Set Status ",
+        Color::Cyan,
+        Paragraph::new(lines),
+    );
+}
 
-    let paragraph = Paragraph::new(lines).block(block);
-
-    frame.render_widget(Clear, popup_area);
-    frame.render_widget(paragraph, popup_area);
+/// Colour and short label for a known Graph `availability` value.
+pub fn status_style(availability: &str) -> Option<(Color, &'static str)> {
+    Some(match availability {
+        "Available" => (Color::Green, "Available"),
+        "Busy" => (Color::Red, "Busy"),
+        "DoNotDisturb" => (Color::Red, "DND"),
+        "BeRightBack" => (Color::Yellow, "BRB"),
+        "Away" => (Color::Yellow, "Away"),
+        "Offline" => (Color::DarkGray, "Offline"),
+        _ => return None,
+    })
 }
 
 fn status_color(availability: &str) -> Color {
-    match availability {
-        "Available" => Color::Green,
-        "Busy" => Color::Red,
-        "DoNotDisturb" => Color::Red,
-        "BeRightBack" => Color::Yellow,
-        "Away" => Color::Yellow,
-        "Offline" => Color::DarkGray,
-        _ => Color::White, // Reset
-    }
+    // Unknown values are the "Reset" entry.
+    status_style(availability).map_or(Color::White, |(color, _)| color)
 }

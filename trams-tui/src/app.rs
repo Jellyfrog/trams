@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
 use trams_api::models::{Channel, Chat, Message, Team, User};
-use trams_api::GraphClient;
+use trams_api::{GraphClient, SubscriptionTarget};
 
 /// Cached image state for async loading.
 pub enum CachedImage {
@@ -76,19 +76,40 @@ pub const PRESENCE_TYPES: [(&str, &str, &str); 7] = [
     ("Reset", "", ""),
 ];
 
-/// Sub-mode for input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InputMode {
-    SingleLine,
-    MultiLine,
-}
-
 /// What is currently selected in the sidebar.
 #[derive(Debug, Clone)]
 pub enum ActiveConversation {
     Channel { team_id: String, channel_id: String },
     Chat { chat_id: String },
     None,
+}
+
+impl ActiveConversation {
+    /// The id used to key unread counts and read state.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Channel { channel_id, .. } => Some(channel_id),
+            Self::Chat { chat_id } => Some(chat_id),
+            Self::None => None,
+        }
+    }
+
+    /// The webhook subscription that delivers this conversation's messages.
+    pub fn subscription_target(&self) -> Option<SubscriptionTarget> {
+        match self {
+            Self::Channel {
+                team_id,
+                channel_id,
+            } => Some(SubscriptionTarget::ChannelMessages {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            }),
+            Self::Chat { chat_id } => Some(SubscriptionTarget::ChatMessages {
+                chat_id: chat_id.clone(),
+            }),
+            Self::None => None,
+        }
+    }
 }
 
 /// A team with its channels in the sidebar tree.
@@ -104,7 +125,6 @@ pub struct App {
     pub running: bool,
     pub mode: AppMode,
     pub focus: Focus,
-    pub input_mode: InputMode,
 
     // Data.
     pub user: Option<User>,
@@ -210,25 +230,41 @@ pub struct App {
 
 /// Items that appear in the sidebar.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum SidebarItem {
     TeamHeader {
         index: usize,
         name: String,
     },
     Channel {
-        team_index: usize,
-        channel_index: usize,
         team_id: String,
         channel_id: String,
         name: String,
     },
     ChatSection,
     Chat {
-        chat_index: usize,
         chat_id: String,
         name: String,
     },
+}
+
+impl SidebarItem {
+    /// The conversation this item opens, if it is one.
+    pub fn to_conversation(&self) -> Option<ActiveConversation> {
+        match self {
+            Self::Channel {
+                team_id,
+                channel_id,
+                ..
+            } => Some(ActiveConversation::Channel {
+                team_id: team_id.clone(),
+                channel_id: channel_id.clone(),
+            }),
+            Self::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
+                chat_id: chat_id.clone(),
+            }),
+            Self::TeamHeader { .. } | Self::ChatSection => None,
+        }
+    }
 }
 
 impl Default for App {
@@ -243,7 +279,6 @@ impl App {
             running: true,
             mode: AppMode::Normal,
             focus: Focus::Sidebar,
-            input_mode: InputMode::SingleLine,
             user: None,
             teams: Vec::new(),
             chats: Vec::new(),
@@ -316,15 +351,13 @@ impl App {
                 .push(SidebarItem::TeamHeader { index: ti, name });
 
             if !team_node.collapsed {
-                for (ci, channel) in team_node.channels.iter().enumerate() {
+                for channel in &team_node.channels {
                     let ch_name = channel
                         .display_name
                         .clone()
                         .unwrap_or_else(|| "unknown".into());
 
                     self.sidebar_items.push(SidebarItem::Channel {
-                        team_index: ti,
-                        channel_index: ci,
                         team_id: team_node.team.id.clone(),
                         channel_id: channel.id.clone(),
                         name: ch_name,
@@ -365,7 +398,6 @@ impl App {
                     .unwrap_or_else(|| format!("Chat {}", ci + 1));
 
                 self.sidebar_items.push(SidebarItem::Chat {
-                    chat_index: ci,
                     chat_id: chat.id.clone(),
                     name,
                 });
@@ -407,19 +439,19 @@ impl App {
                 self.rebuild_sidebar();
                 None
             }
-            SidebarItem::Channel {
-                team_id,
-                channel_id,
-                ..
-            } => Some(ActiveConversation::Channel {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            }),
-            SidebarItem::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
-                chat_id: chat_id.clone(),
-            }),
-            SidebarItem::ChatSection => None,
+            item => item.to_conversation(),
         }
+    }
+
+    /// Enter an overlay mode, remembering the mode to return to.
+    pub fn open_overlay(&mut self, overlay: AppMode) {
+        self.previous_mode = Some(self.mode.clone());
+        self.mode = overlay;
+    }
+
+    /// Leave the current overlay, returning to whatever was underneath it.
+    pub fn close_overlay(&mut self) {
+        self.mode = self.previous_mode.take().unwrap_or(AppMode::Normal);
     }
 
     /// Insert a character at the cursor position.
@@ -771,34 +803,17 @@ impl App {
 
     /// Check if the current user sent the message at the given index.
     pub fn is_own_message(&self, msg: &trams_api::models::Message) -> bool {
-        if let (Some(user), Some(from)) = (&self.user, &msg.from) {
-            if let Some(ref msg_user) = from.user {
-                if let (Some(ref user_id), Some(ref msg_user_id)) =
-                    (&Some(user.id.clone()), &msg_user.id)
-                {
-                    return user_id == msg_user_id;
-                }
-            }
-        }
-        false
+        let (Some(user), Some(from)) = (&self.user, &msg.from) else {
+            return false;
+        };
+        from.user.as_ref().and_then(|u| u.id.as_deref()) == Some(user.id.as_str())
     }
 
     /// Return the conversation for the currently selected switcher result.
     pub fn select_switcher_item(&self) -> Option<ActiveConversation> {
-        match self.switcher_results.get(self.switcher_index)? {
-            SidebarItem::Channel {
-                team_id,
-                channel_id,
-                ..
-            } => Some(ActiveConversation::Channel {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            }),
-            SidebarItem::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
-                chat_id: chat_id.clone(),
-            }),
-            _ => None,
-        }
+        self.switcher_results
+            .get(self.switcher_index)?
+            .to_conversation()
     }
 
     /// Update the last-read timestamp for a conversation to the latest message time.

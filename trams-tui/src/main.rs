@@ -4,6 +4,7 @@ mod keybindings;
 use trams_tui::app;
 use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTeamNode};
 use trams_tui::config;
+use trams_tui::html;
 use trams_tui::ui;
 
 use std::io;
@@ -19,10 +20,11 @@ use crossterm::terminal::{
 };
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Position;
 use ratatui::Terminal;
 use tokio::sync::broadcast;
 use tracing::{debug, error, info};
-use trams_api::models::ChangeNotification;
+use trams_api::models::{ChangeNotification, Channel, Chat, Team, User};
 use trams_api::{
     AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
     SubscriptionTarget,
@@ -35,7 +37,6 @@ use app::{
     PRESENCE_TYPES, REACTION_TYPES,
 };
 use config::Config;
-use ui::messages::extract_img_srcs;
 
 #[derive(Parser)]
 #[command(name = "trams", about = "Terminal UI for Microsoft Teams")]
@@ -143,7 +144,7 @@ async fn run_app(
 
             match event_handler.next()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    let action = resolve(key, &app.mode, &app.input_mode);
+                    let action = resolve(key, &app.mode);
                     if action == Action::Quit {
                         app.running = false;
                     }
@@ -213,7 +214,7 @@ async fn run_app(
 
             match event_handler.next()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    let action = resolve(key, &app.mode, &app.input_mode);
+                    let action = resolve(key, &app.mode);
                     if action == Action::Quit {
                         app.running = false;
                     }
@@ -317,10 +318,16 @@ async fn post_auth_startup(
             load_more_messages(app, &client, terminal, &img_tx).await;
         }
 
-        // Check for webhook notifications (non-blocking).
+        // Check for webhook notifications (non-blocking). Graph delivers these in
+        // bursts, so do the per-notification bookkeeping for all of them but refetch
+        // the active conversation at most once.
+        let mut reload_active = false;
         while let Ok(notification) = notify_rx.try_recv() {
-            handle_webhook_notification(app, &client, &sub_manager, &notification).await;
-            queue_image_fetches(app, &client, &img_tx);
+            reload_active |= handle_webhook_notification(app, &sub_manager, &notification).await;
+        }
+        if reload_active {
+            reload_active_messages(app, &client).await;
+            queue_image_fetches(app, &img_tx);
         }
 
         // Handle lifecycle events (non-blocking).
@@ -357,7 +364,7 @@ async fn post_auth_startup(
 
         match event_handler.next()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                let action = resolve(key, &app.mode, &app.input_mode);
+                let action = resolve(key, &app.mode);
                 handle_action(app, &client, &sub_manager, terminal, &img_tx, action).await;
             }
             Event::Mouse(mouse) => {
@@ -373,12 +380,7 @@ async fn post_auth_startup(
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
     // Save read state for the current conversation before exiting.
-    let active_id = match &app.active {
-        ActiveConversation::Channel { channel_id, .. } => Some(channel_id.clone()),
-        ActiveConversation::Chat { chat_id } => Some(chat_id.clone()),
-        ActiveConversation::None => None,
-    };
-    if let Some(id) = active_id {
+    if let Some(id) = app.active.id().map(str::to_string) {
         app.update_last_read(&id);
     }
     app.save_read_state();
@@ -390,42 +392,81 @@ async fn post_auth_startup(
     Ok(())
 }
 
-async fn load_initial_data(app: &mut App, client: &GraphClient) -> trams_api::Result<()> {
-    // Fetch user, teams, and chats in parallel.
+async fn load_initial_data(app: &mut App, client: &Arc<GraphClient>) -> trams_api::Result<()> {
+    let (user, teams, chats) = load_workspace(client).await?;
+
+    app.user = Some(user);
+    app.chats = chats;
+    app.teams = teams
+        .into_iter()
+        .map(|(team, channels)| TeamNode {
+            team,
+            channels,
+            collapsed: false,
+        })
+        .collect();
+
+    app.rebuild_sidebar();
+    Ok(())
+}
+
+/// Fetch the signed-in user, their teams with channels, and their chats.
+///
+/// Everything that can overlap does: the three top-level calls run together, and
+/// the per-team channel fetches fan out across a `JoinSet`.
+async fn load_workspace(
+    client: &Arc<GraphClient>,
+) -> trams_api::Result<(User, Vec<(Team, Vec<Channel>)>, Vec<Chat>)> {
     let (user_result, teams_result, chats_result) =
-        tokio::join!(client.me(), client.list_joined_teams(), client.list_chats(),);
+        tokio::join!(client.me(), client.list_joined_teams(), client.list_chats());
 
-    app.user = Some(user_result?);
+    let user = user_result?;
     let teams = teams_result?;
-    app.chats = chats_result.unwrap_or_default();
+    let chats = chats_result.unwrap_or_default();
 
-    // Fetch channels for all teams in parallel.
     let mut channel_tasks = tokio::task::JoinSet::new();
     for (i, team) in teams.iter().enumerate() {
         let team_id = team.id.clone();
-        let client = app.graph_client.as_ref().unwrap().clone();
-        channel_tasks.spawn(async move {
-            let channels = client.list_channels(&team_id).await.unwrap_or_default();
-            (i, channels)
-        });
+        let client = client.clone();
+        channel_tasks
+            .spawn(async move { (i, client.list_channels(&team_id).await.unwrap_or_default()) });
     }
 
-    let mut team_channels: Vec<(usize, Vec<_>)> = Vec::new();
+    let mut team_channels: Vec<(usize, Vec<Channel>)> = Vec::new();
     while let Some(Ok(result)) = channel_tasks.join_next().await {
         team_channels.push(result);
     }
     team_channels.sort_by_key(|(i, _)| *i);
 
-    for (team, (_, channels)) in teams.into_iter().zip(team_channels) {
-        app.teams.push(TeamNode {
-            team,
-            channels,
-            collapsed: false,
-        });
-    }
+    let teams = teams
+        .into_iter()
+        .zip(team_channels)
+        .map(|(team, (_, channels))| (team, channels))
+        .collect();
 
-    app.rebuild_sidebar();
-    Ok(())
+    Ok((user, teams, chats))
+}
+
+/// Hand a URL or file to the platform's default application.
+fn open_external(url: &str) -> io::Result<std::process::Child> {
+    if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", url])
+            .spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    }
+}
+
+/// Move a list cursor one step, clamped to `len`.
+fn step(index: &mut usize, len: usize, up: bool) {
+    if up {
+        *index = index.saturating_sub(1);
+    } else if *index + 1 < len {
+        *index += 1;
+    }
 }
 
 async fn handle_action(
@@ -444,68 +485,40 @@ async fn handle_action(
                 Focus::Messages => Focus::Sidebar,
             };
         }
-        Action::Up => {
-            if app.mode == AppMode::PresencePicker {
-                if app.presence_index > 0 {
-                    app.presence_index -= 1;
+        Action::Up | Action::Down => {
+            let up = action == Action::Up;
+
+            // Overlays with a selectable list all just move a cursor.
+            let cursor = match app.mode {
+                AppMode::PresencePicker => Some((&mut app.presence_index, PRESENCE_TYPES.len())),
+                AppMode::Debug => Some((&mut app.debug_sub_index, app.debug_subs.len())),
+                AppMode::ChannelSwitcher => {
+                    Some((&mut app.switcher_index, app.switcher_results.len()))
                 }
-            } else if app.mode == AppMode::Debug {
-                if app.debug_sub_index > 0 {
-                    app.debug_sub_index -= 1;
-                }
-            } else if app.mode == AppMode::ChannelSwitcher {
-                if app.switcher_index > 0 {
-                    app.switcher_index -= 1;
-                }
-            } else {
-                match app.focus {
-                    Focus::Sidebar => app.sidebar_up(),
-                    Focus::Messages => {
-                        if let Some(sel) = app.selected_message.as_mut() {
-                            if app.newest_bottom {
-                                // Messages are newest-first; higher index = older = visually up.
-                                if *sel + 1 < app.messages.len() {
-                                    *sel += 1;
-                                }
-                            } else if *sel > 0 {
-                                *sel -= 1;
-                            }
-                        } else {
-                            app.scroll_up(1);
-                        }
+                _ => None,
+            };
+            if let Some((index, len)) = cursor {
+                step(index, len, up);
+                return;
+            }
+
+            match app.focus {
+                Focus::Sidebar => {
+                    if up {
+                        app.sidebar_up()
+                    } else {
+                        app.sidebar_down()
                     }
                 }
-            }
-        }
-        Action::Down => {
-            if app.mode == AppMode::PresencePicker {
-                if app.presence_index + 1 < PRESENCE_TYPES.len() {
-                    app.presence_index += 1;
-                }
-            } else if app.mode == AppMode::Debug {
-                if app.debug_sub_index + 1 < app.debug_subs.len() {
-                    app.debug_sub_index += 1;
-                }
-            } else if app.mode == AppMode::ChannelSwitcher {
-                if app.switcher_index + 1 < app.switcher_results.len() {
-                    app.switcher_index += 1;
-                }
-            } else {
-                match app.focus {
-                    Focus::Sidebar => app.sidebar_down(),
-                    Focus::Messages => {
-                        if let Some(sel) = app.selected_message.as_mut() {
-                            if app.newest_bottom {
-                                // Messages are newest-first; lower index = newer = visually down.
-                                if *sel > 0 {
-                                    *sel -= 1;
-                                }
-                            } else if *sel + 1 < app.messages.len() {
-                                *sel += 1;
-                            }
-                        } else {
-                            app.scroll_down(1);
-                        }
+                Focus::Messages => {
+                    let newest_bottom = app.newest_bottom;
+                    let len = app.messages.len();
+                    match app.selected_message.as_mut() {
+                        // Messages are newest-first, so visually up is a higher
+                        // index whenever the newest message sits at the bottom.
+                        Some(sel) => step(sel, len, up != newest_bottom),
+                        None if up => app.scroll_up(1),
+                        None => app.scroll_down(1),
                     }
                 }
             }
@@ -535,31 +548,11 @@ async fn handle_action(
                         }
                     }
                 }
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             } else if app.mode == AppMode::ReactionPicker {
                 if let Some(msg_idx) = app.reaction_target.take() {
                     let (emoji, _) = REACTION_TYPES[app.reaction_index];
-                    let resource_path = match &app.active {
-                        ActiveConversation::Channel {
-                            team_id,
-                            channel_id,
-                        } => {
-                            let msg = &app.messages[msg_idx];
-                            let msg_id = &msg.id;
-                            if let Some(ref parent_id) = msg.reply_to_id {
-                                format!("/teams/{team_id}/channels/{channel_id}/messages/{parent_id}/replies/{msg_id}")
-                            } else {
-                                format!("/teams/{team_id}/channels/{channel_id}/messages/{msg_id}")
-                            }
-                        }
-                        ActiveConversation::Chat { chat_id } => {
-                            let msg_id = &app.messages[msg_idx].id;
-                            format!("/chats/{chat_id}/messages/{msg_id}")
-                        }
-                        ActiveConversation::None => String::new(),
-                    };
-
-                    if !resource_path.is_empty() {
+                    if let Some(resource_path) = app.message_resource_path(msg_idx) {
                         if let Err(e) = client.set_reaction(&resource_path, emoji).await {
                             app.status_message = Some(format!("Reaction failed: {e}"));
                         }
@@ -596,10 +589,10 @@ async fn handle_action(
                 app.mode = AppMode::MessageSelect;
             }
             AppMode::PresencePicker => {
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             }
             AppMode::Help | AppMode::Debug => {
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             }
             AppMode::Normal | AppMode::Setup | AppMode::Authenticating => {}
         },
@@ -713,12 +706,6 @@ async fn handle_action(
         }
         Action::Home => app.input_cursor = 0,
         Action::End => app.input_cursor = app.input_buffer.len(),
-        Action::ToggleMultiLine => {
-            app.input_mode = match app.input_mode {
-                app::InputMode::SingleLine => app::InputMode::MultiLine,
-                app::InputMode::MultiLine => app::InputMode::SingleLine,
-            };
-        }
         Action::PageUp => {
             app.scroll_up(10);
         }
@@ -761,28 +748,26 @@ async fn handle_action(
         }
         Action::SetPresence => {
             if app.mode == AppMode::PresencePicker {
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             } else {
                 // Fetch current presence before showing the picker.
                 if let Ok(presence) = client.get_presence().await {
                     app.current_presence = presence.availability;
                 }
                 app.presence_index = 0;
-                app.previous_mode = Some(app.mode.clone());
-                app.mode = AppMode::PresencePicker;
+                app.open_overlay(AppMode::PresencePicker);
             }
         }
         Action::Help => {
             if app.mode == AppMode::Help {
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             } else {
-                app.previous_mode = Some(app.mode.clone());
-                app.mode = AppMode::Help;
+                app.open_overlay(AppMode::Help);
             }
         }
         Action::Debug => {
             if app.mode == AppMode::Debug {
-                app.mode = app.previous_mode.take().unwrap_or(AppMode::Normal);
+                app.close_overlay();
             } else {
                 // Populate debug info.
                 let mut lines = Vec::new();
@@ -867,8 +852,7 @@ async fn handle_action(
                 app.debug_sub_index = 0;
 
                 app.debug_lines = lines;
-                app.previous_mode = Some(app.mode.clone());
-                app.mode = AppMode::Debug;
+                app.open_overlay(AppMode::Debug);
             }
         }
         Action::EditMessage => {
@@ -877,7 +861,7 @@ async fn handle_action(
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
                             let content = app.message_text(idx).unwrap_or_default();
-                            let content = strip_html_for_edit(&content);
+                            let content = html::to_plain_text(&content);
                             app.edit_context = Some(EditContext { resource_path });
                             app.input_buffer = content;
                             app.input_cursor = app.input_buffer.len();
@@ -931,7 +915,7 @@ async fn handle_action(
             if app.mode == AppMode::MessageSelect {
                 if let Some(idx) = app.selected_message {
                     if let Some(content) = app.message_text(idx) {
-                        let content = strip_html_for_edit(&content);
+                        let content = html::to_plain_text(&content);
                         // Use OSC 52 escape sequence to copy to system clipboard.
                         // This works in most modern terminals (kitty, alacritty, iTerm2, etc.)
                         use base64::Engine;
@@ -956,15 +940,7 @@ async fn handle_action(
                         } else {
                             // Open the first URL found.
                             let url = &urls[0];
-                            let result = if cfg!(target_os = "macos") {
-                                std::process::Command::new("open").arg(url).spawn()
-                            } else if cfg!(target_os = "windows") {
-                                std::process::Command::new("cmd")
-                                    .args(["/C", "start", url])
-                                    .spawn()
-                            } else {
-                                std::process::Command::new("xdg-open").arg(url).spawn()
-                            };
+                            let result = open_external(url);
                             match result {
                                 Ok(_) => {
                                     let msg = if urls.len() > 1 {
@@ -989,15 +965,7 @@ async fn handle_action(
                     let msg = &app.messages[idx];
                     let att = msg.attachments.iter().find_map(|a| a.content_url.as_ref());
                     if let Some(url) = att {
-                        let result = if cfg!(target_os = "macos") {
-                            std::process::Command::new("open").arg(url).spawn()
-                        } else if cfg!(target_os = "windows") {
-                            std::process::Command::new("cmd")
-                                .args(["/C", "start", url])
-                                .spawn()
-                        } else {
-                            std::process::Command::new("xdg-open").arg(url).spawn()
-                        };
+                        let result = open_external(url);
                         match result {
                             Ok(_) => app.status_message = Some("Opening attachment...".into()),
                             Err(e) => app.status_message = Some(format!("Failed to open: {e}")),
@@ -1025,20 +993,13 @@ async fn switch_conversation(
     conversation: ActiveConversation,
 ) {
     // Save read state for the conversation we're leaving.
-    let leaving_id = match &app.active {
-        ActiveConversation::Channel { channel_id, .. } => Some(channel_id.clone()),
-        ActiveConversation::Chat { chat_id } => Some(chat_id.clone()),
-        ActiveConversation::None => None,
-    };
-    if let Some(id) = leaving_id {
+    if let Some(id) = app.active.id().map(str::to_string) {
         app.update_last_read(&id);
     }
 
     // Clear unread for the conversation we're switching to.
-    match &conversation {
-        ActiveConversation::Channel { channel_id, .. } => app.clear_unread(channel_id),
-        ActiveConversation::Chat { chat_id } => app.clear_unread(chat_id),
-        ActiveConversation::None => {}
+    if let Some(id) = conversation.id().map(str::to_string) {
+        app.clear_unread(&id);
     }
 
     app.active = conversation;
@@ -1053,76 +1014,53 @@ async fn switch_conversation(
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
-    match &app.active {
+    // The two conversation kinds differ only in which endpoint they load from.
+    let loaded = match &app.active {
         ActiveConversation::Channel {
             team_id,
             channel_id,
-        } => {
-            match client.list_channel_messages(team_id, channel_id).await {
-                Ok((msgs, next_link)) => {
-                    let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                    debug!(
-                        "Loaded {} channel messages, {with_reactions} with reactions",
-                        msgs.len()
-                    );
-                    app.messages = msgs;
-                    app.messages_next_link = next_link;
-                }
-                Err(e) => {
-                    app.status_message = Some(format!("Failed to load messages: {e}"));
-                }
-            }
-            app.loading = false;
-
-            // Subscribe in background — don't block the UI.
-            let target = SubscriptionTarget::ChannelMessages {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            };
-            let sub_client = app.graph_client.as_ref().unwrap().clone();
-            let sub_mgr = Arc::clone(sub_manager);
-            tokio::spawn(async move {
-                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
-                    info!("Failed to subscribe to channel: {e}");
-                }
-            });
-        }
+        } => Some((
+            "channel",
+            client.list_channel_messages(team_id, channel_id).await,
+        )),
         ActiveConversation::Chat { chat_id } => {
-            match client.list_chat_messages(chat_id).await {
-                Ok((msgs, next_link)) => {
-                    let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                    debug!(
-                        "Loaded {} chat messages, {with_reactions} with reactions",
-                        msgs.len()
-                    );
-                    app.messages = msgs;
-                    app.messages_next_link = next_link;
-                }
-                Err(e) => {
-                    app.status_message = Some(format!("Failed to load messages: {e}"));
-                }
-            }
-            app.loading = false;
+            Some(("chat", client.list_chat_messages(chat_id).await))
+        }
+        ActiveConversation::None => None,
+    };
 
-            // Subscribe to per-chat messages for reliable notifications.
-            let target = SubscriptionTarget::ChatMessages {
-                chat_id: chat_id.clone(),
-            };
+    if let Some((kind, result)) = loaded {
+        match result {
+            Ok((msgs, next_link)) => {
+                let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
+                debug!(
+                    "Loaded {} {kind} messages, {with_reactions} with reactions",
+                    msgs.len()
+                );
+                app.messages = msgs;
+                app.messages_next_link = next_link;
+            }
+            Err(e) => {
+                app.status_message = Some(format!("Failed to load messages: {e}"));
+            }
+        }
+
+        // Subscribe in background — don't block the UI.
+        if let Some(target) = app.active.subscription_target() {
             let sub_client = app.graph_client.as_ref().unwrap().clone();
             let sub_mgr = Arc::clone(sub_manager);
             tokio::spawn(async move {
                 if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
-                    info!("Failed to subscribe to chat messages: {e}");
+                    info!("Failed to subscribe to {kind} messages: {e}");
                 }
             });
-        }
-        ActiveConversation::None => {
-            app.loading = false;
         }
     }
 
+    app.loading = false;
+
     // Queue image fetches for any images in the loaded messages.
-    queue_image_fetches(app, client, img_tx);
+    queue_image_fetches(app, img_tx);
 }
 
 /// Load the next page of older messages for the active conversation.
@@ -1164,7 +1102,7 @@ async fn load_more_messages(
     }
 
     app.loading_more = false;
-    queue_image_fetches(app, client, img_tx);
+    queue_image_fetches(app, img_tx);
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> trams_api::Result<()> {
@@ -1193,17 +1131,13 @@ async fn handle_mouse(
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     mouse: MouseEvent,
 ) {
-    let col = mouse.column;
+    let pos = Position::new(mouse.column, mouse.row);
     let row = mouse.row;
 
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             // Click in sidebar area.
-            if col >= app.area_sidebar.x
-                && col < app.area_sidebar.x + app.area_sidebar.width
-                && row >= app.area_sidebar.y
-                && row < app.area_sidebar.y + app.area_sidebar.height
-            {
+            if app.area_sidebar.contains(pos) {
                 app.focus = Focus::Sidebar;
                 // Compute clicked item index (offset by 1 for border).
                 let clicked_row = (row - app.area_sidebar.y).saturating_sub(1) as usize;
@@ -1223,11 +1157,7 @@ async fn handle_mouse(
                 }
             }
             // Click in messages area.
-            else if col >= app.area_messages.x
-                && col < app.area_messages.x + app.area_messages.width
-                && row >= app.area_messages.y
-                && row < app.area_messages.y + app.area_messages.height
-            {
+            else if app.area_messages.contains(pos) {
                 app.focus = Focus::Messages;
                 if !app.messages.is_empty() {
                     let visible = app.visible_messages();
@@ -1254,61 +1184,38 @@ async fn handle_mouse(
                 }
             }
             // Click in input area.
-            else if col >= app.area_input.x
-                && col < app.area_input.x + app.area_input.width
-                && row >= app.area_input.y
-                && row < app.area_input.y + app.area_input.height
-                && app.mode != AppMode::Input
-            {
+            else if app.area_input.contains(pos) && app.mode != AppMode::Input {
                 app.mode = AppMode::Input;
             }
         }
-        MouseEventKind::ScrollUp => {
-            // Scroll in messages area.
-            if col >= app.area_messages.x
-                && col < app.area_messages.x + app.area_messages.width
-                && row >= app.area_messages.y
-                && row < app.area_messages.y + app.area_messages.height
-            {
-                app.scroll_up(3);
-            }
-            // Scroll in sidebar area.
-            else if col >= app.area_sidebar.x
-                && col < app.area_sidebar.x + app.area_sidebar.width
-                && row >= app.area_sidebar.y
-                && row < app.area_sidebar.y + app.area_sidebar.height
-            {
-                app.sidebar_up();
-            }
-        }
-        MouseEventKind::ScrollDown => {
-            // Scroll in messages area.
-            if col >= app.area_messages.x
-                && col < app.area_messages.x + app.area_messages.width
-                && row >= app.area_messages.y
-                && row < app.area_messages.y + app.area_messages.height
-            {
-                app.scroll_down(3);
-            }
-            // Scroll in sidebar area.
-            else if col >= app.area_sidebar.x
-                && col < app.area_sidebar.x + app.area_sidebar.width
-                && row >= app.area_sidebar.y
-                && row < app.area_sidebar.y + app.area_sidebar.height
-            {
-                app.sidebar_down();
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let up = mouse.kind == MouseEventKind::ScrollUp;
+
+            if app.area_messages.contains(pos) {
+                if up {
+                    app.scroll_up(3)
+                } else {
+                    app.scroll_down(3)
+                }
+            } else if app.area_sidebar.contains(pos) {
+                if up {
+                    app.sidebar_up()
+                } else {
+                    app.sidebar_down()
+                }
             }
         }
         _ => {}
     }
 }
 
+/// Record one webhook notification. Returns true when it affects the conversation
+/// currently on screen, meaning its messages need refetching.
 async fn handle_webhook_notification(
     app: &mut App,
-    client: &GraphClient,
     sub_manager: &SubscriptionManager,
     notification: &ChangeNotification,
-) {
+) -> bool {
     // Track stats.
     app.last_event_time = Some(chrono::Utc::now());
     app.event_count += 1;
@@ -1356,13 +1263,17 @@ async fn handle_webhook_notification(
                     let conv_name = conversation_name_by_id(app, &notif_id);
                     send_desktop_notification(&conv_name);
 
-                    return;
+                    return false;
                 }
             }
         }
     }
 
-    // Reload messages for the active conversation.
+    true
+}
+
+/// Refetch the active conversation's messages in place.
+async fn reload_active_messages(app: &mut App, client: &GraphClient) {
     match &app.active {
         ActiveConversation::Channel {
             team_id,
@@ -1423,27 +1334,6 @@ fn spawn_notification_forwarder(
             }
         }
     });
-}
-
-/// Naive HTML tag stripping for putting message content back in the input buffer.
-fn strip_html_for_edit(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for c in input.chars() {
-        if c == '<' {
-            in_tag = true;
-        } else if c == '>' {
-            in_tag = false;
-        } else if !in_tag {
-            out.push(c);
-        }
-    }
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
 }
 
 /// Convert markdown-style formatting to HTML for Teams messages.
@@ -1541,9 +1431,9 @@ fn extract_urls(content: &str) -> Vec<String> {
     }
 
     // Extract src URLs from <img> and <video> tags.
-    for src in ui::messages::extract_img_srcs(content)
+    for src in html::img_srcs(content)
         .into_iter()
-        .chain(ui::messages::extract_video_srcs(content))
+        .chain(html::video_srcs(content))
     {
         if !urls.contains(&src) {
             urls.push(src);
@@ -1552,21 +1442,7 @@ fn extract_urls(content: &str) -> Vec<String> {
 
     // Also find bare URLs in the text.
     for word in content.split_whitespace() {
-        // Strip HTML tags from the word.
-        let clean: String = {
-            let mut s = String::new();
-            let mut in_tag = false;
-            for c in word.chars() {
-                if c == '<' {
-                    in_tag = true;
-                } else if c == '>' {
-                    in_tag = false;
-                } else if !in_tag {
-                    s.push(c);
-                }
-            }
-            s
-        };
+        let clean = html::strip_tags(word);
         if (clean.starts_with("http://") || clean.starts_with("https://")) && !urls.contains(&clean)
         {
             urls.push(clean);
@@ -1579,7 +1455,6 @@ fn extract_urls(content: &str) -> Vec<String> {
 /// Scan current messages for image URLs and spawn fetch tasks for any not yet cached.
 fn queue_image_fetches(
     app: &mut App,
-    _client: &GraphClient,
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
 ) {
     if !app.enable_images {
@@ -1590,12 +1465,12 @@ fn queue_image_fetches(
         None => return,
     };
     for msg in &app.messages {
-        let html = msg
+        let body = msg
             .body
             .as_ref()
             .and_then(|b| b.content.as_deref())
             .unwrap_or("");
-        for url in extract_img_srcs(html) {
+        for url in html::img_srcs(body) {
             if app.image_cache.contains_key(&url) {
                 continue;
             }
@@ -1731,13 +1606,7 @@ async fn capture_state(
     }
     let client = Arc::new(GraphClient::new(auth));
 
-    // Fetch user, teams, and chats in parallel.
-    let (user_result, teams_result, chats_result) =
-        tokio::join!(client.me(), client.list_joined_teams(), client.list_chats(),);
-
-    let user = user_result?;
-    let teams = teams_result?;
-    let chats = chats_result.unwrap_or_default();
+    let (user, teams, chats) = load_workspace(&client).await?;
 
     println!(
         "Fetched user: {}",
@@ -1745,27 +1614,9 @@ async fn capture_state(
     );
     println!("Fetched {} teams, {} chats", teams.len(), chats.len());
 
-    // Fetch channels for all teams in parallel.
-    let mut channel_tasks = tokio::task::JoinSet::new();
-    for (i, team) in teams.iter().enumerate() {
-        let team_id = team.id.clone();
-        let c = client.clone();
-        channel_tasks.spawn(async move {
-            let channels = c.list_channels(&team_id).await.unwrap_or_default();
-            (i, channels)
-        });
-    }
-
-    let mut team_channels: Vec<(usize, Vec<_>)> = Vec::new();
-    while let Some(Ok(result)) = channel_tasks.join_next().await {
-        team_channels.push(result);
-    }
-    team_channels.sort_by_key(|(i, _)| *i);
-
     let captured_teams: Vec<CapturedTeamNode> = teams
         .into_iter()
-        .zip(team_channels)
-        .map(|(team, (_, channels))| CapturedTeamNode { team, channels })
+        .map(|(team, channels)| CapturedTeamNode { team, channels })
         .collect();
 
     // Fetch messages for first 3 channels + first 3 chats.

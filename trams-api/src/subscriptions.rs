@@ -178,20 +178,25 @@ impl SubscriptionManager {
     }
 
     /// Delete all active subscriptions (cleanup on exit).
+    ///
+    /// The deletes are independent, so they are issued concurrently — exit cost is
+    /// one round trip rather than one per subscription.
     pub async fn unsubscribe_all(&self, client: &GraphClient) {
         let subs = self.active.read().await;
-        for (target, sub) in subs.iter() {
-            if let Some(ref id) = sub.id {
-                if let Err(e) = client.delete(&format!("/subscriptions/{id}")).await {
-                    warn!(
+        let deletes = subs.iter().filter_map(|(target, sub)| {
+            let id = sub.id.as_ref()?;
+            Some(async move {
+                match client.delete(&format!("/subscriptions/{id}")).await {
+                    Ok(()) => debug!("Deleted subscription for {}", target.resource()),
+                    Err(e) => warn!(
                         "Failed to delete subscription for {}: {e}",
                         target.resource()
-                    );
-                } else {
-                    debug!("Deleted subscription for {}", target.resource());
+                    ),
                 }
-            }
-        }
+            })
+        });
+
+        futures_util::future::join_all(deletes).await;
     }
 
     /// Process an incoming change notification. Returns true if it was handled.
@@ -216,14 +221,6 @@ impl SubscriptionManager {
     /// Get the expected client_state for validation.
     pub fn client_state(&self) -> &str {
         &self.client_state
-    }
-
-    /// List active subscription targets and their expiry times.
-    pub async fn list_active(&self) -> Vec<(String, chrono::DateTime<Utc>)> {
-        let subs = self.active.read().await;
-        subs.iter()
-            .map(|(target, sub)| (target.resource(), sub.expiration_date_time))
-            .collect()
     }
 
     /// List active subscriptions with IDs, resource paths, and expiry times.
