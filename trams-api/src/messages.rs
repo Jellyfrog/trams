@@ -16,6 +16,24 @@ struct SendMessageBody {
     content: String,
 }
 
+impl SendMessage {
+    /// A plain-text message body.
+    fn text(content: &str) -> Self {
+        Self {
+            body: SendMessageBody {
+                content_type: "text",
+                content: content.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionBody {
+    reaction_type: String,
+}
+
 /// Message operations for channels and chats.
 impl GraphClient {
     /// List recent messages in a team channel, including thread replies.
@@ -80,12 +98,7 @@ impl GraphClient {
         message_id: &str,
         content: &str,
     ) -> Result<Message> {
-        let body = SendMessage {
-            body: SendMessageBody {
-                content_type: "text",
-                content: content.to_string(),
-            },
-        };
+        let body = SendMessage::text(content);
 
         self.post(
             &format!("/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies"),
@@ -101,12 +114,7 @@ impl GraphClient {
         channel_id: &str,
         content: &str,
     ) -> Result<Message> {
-        let body = SendMessage {
-            body: SendMessageBody {
-                content_type: "text",
-                content: content.to_string(),
-            },
-        };
+        let body = SendMessage::text(content);
 
         self.post(
             &format!("/teams/{team_id}/channels/{channel_id}/messages"),
@@ -138,12 +146,7 @@ impl GraphClient {
 
     /// Send a message to a chat.
     pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<Message> {
-        let body = SendMessage {
-            body: SendMessageBody {
-                content_type: "text",
-                content: content.to_string(),
-            },
-        };
+        let body = SendMessage::text(content);
 
         self.post(&format!("/chats/{chat_id}/messages"), &body)
             .await
@@ -152,31 +155,19 @@ impl GraphClient {
     /// Set a reaction on a message. `resource_path` is the full path to the message
     /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
     pub async fn set_reaction(&self, resource_path: &str, reaction_type: &str) -> Result<()> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ReactionBody {
-            reaction_type: String,
-        }
-
-        self.post_no_content(
-            &format!("{resource_path}/setReaction"),
-            &ReactionBody {
-                reaction_type: reaction_type.to_string(),
-            },
-        )
-        .await
+        self.reaction(resource_path, "setReaction", reaction_type)
+            .await
     }
 
     /// Remove a reaction from a message.
     pub async fn unset_reaction(&self, resource_path: &str, reaction_type: &str) -> Result<()> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ReactionBody {
-            reaction_type: String,
-        }
+        self.reaction(resource_path, "unsetReaction", reaction_type)
+            .await
+    }
 
+    async fn reaction(&self, resource_path: &str, action: &str, reaction_type: &str) -> Result<()> {
         self.post_no_content(
-            &format!("{resource_path}/unsetReaction"),
+            &format!("{resource_path}/{action}"),
             &ReactionBody {
                 reaction_type: reaction_type.to_string(),
             },
@@ -187,12 +178,7 @@ impl GraphClient {
     /// Edit a message. `resource_path` is the full path to the message
     /// (e.g. `/teams/{id}/channels/{id}/messages/{id}` or `/chats/{id}/messages/{id}`).
     pub async fn edit_message(&self, resource_path: &str, content: &str) -> Result<()> {
-        let body = SendMessage {
-            body: SendMessageBody {
-                content_type: "text",
-                content: content.to_string(),
-            },
-        };
+        let body = SendMessage::text(content);
 
         self.patch_no_content(resource_path, &body).await
     }

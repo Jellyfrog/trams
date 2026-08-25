@@ -1,10 +1,7 @@
 use std::fs;
 
 use clap::Parser;
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
-use trams_tui::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
-use trams_tui::capture::CapturedState;
+use trams_tui::capture::{self, CapturedState};
 
 #[derive(Parser)]
 #[command(name = "render", about = "Render TUI from captured JSON fixture")]
@@ -55,30 +52,6 @@ fn main() {
         return;
     }
 
-    // Build App state.
-    let mut app = App::new();
-    app.user = Some(state.user);
-    app.mode = AppMode::Normal;
-    app.focus = Focus::Sidebar;
-    app.connected = true;
-    app.enable_images = false;
-
-    // Build TeamNode vec, restoring channel.team_id.
-    for node in &state.teams {
-        let mut channels = node.channels.clone();
-        for ch in &mut channels {
-            ch.team_id = node.team.id.clone();
-        }
-        app.teams.push(TeamNode {
-            team: node.team.clone(),
-            channels,
-            collapsed: false,
-        });
-    }
-
-    app.chats = state.chats;
-    app.rebuild_sidebar();
-
     // Resolve conversation index: --channel name takes priority over --conversation index.
     let conv_index = if let Some(ref name) = cli.channel {
         let lower = name.to_lowercase();
@@ -105,26 +78,7 @@ fn main() {
         cli.conversation
     };
 
-    // Set active conversation and messages.
-    if let Some(conv) = state.conversations.get(conv_index) {
-        app.messages = conv.messages.clone();
-        match conv.kind.as_str() {
-            "channel" => {
-                if let Some((team_id, channel_id)) = conv.id.split_once(':') {
-                    app.active = ActiveConversation::Channel {
-                        team_id: team_id.to_string(),
-                        channel_id: channel_id.to_string(),
-                    };
-                }
-            }
-            "chat" => {
-                app.active = ActiveConversation::Chat {
-                    chat_id: conv.id.clone(),
-                };
-            }
-            _ => {}
-        }
-    } else if !state.conversations.is_empty() {
+    if conv_index >= state.conversations.len() && !state.conversations.is_empty() {
         eprintln!(
             "Conversation index {} out of range (0..{})",
             conv_index,
@@ -133,23 +87,8 @@ fn main() {
         std::process::exit(1);
     }
 
-    // Render using TestBackend.
-    let backend = TestBackend::new(cli.width, cli.height);
-    let mut terminal = Terminal::new(backend).expect("Failed to create terminal");
-
-    terminal
-        .draw(|frame| trams_tui::ui::render(frame, &mut app))
-        .expect("Failed to render");
-
-    // Print the buffer contents.
-    let buffer = terminal.backend().buffer();
-    for y in 0..buffer.area.height {
-        let mut line = String::new();
-        for x in 0..buffer.area.width {
-            let cell = &buffer[(x, y)];
-            line.push_str(cell.symbol());
-        }
-        // Trim trailing whitespace for cleaner output.
-        println!("{}", line.trim_end());
+    let mut app = state.into_app(conv_index);
+    for line in capture::render_to_lines(&mut app, cli.width, cli.height) {
+        println!("{line}");
     }
 }

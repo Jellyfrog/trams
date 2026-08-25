@@ -22,15 +22,8 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 
     let status_indicator = if app.connected {
         if let Some(ref presence) = app.current_presence {
-            let (color, label) = match presence.as_str() {
-                "Available" => (Color::Green, "Available"),
-                "Busy" => (Color::Red, "Busy"),
-                "DoNotDisturb" => (Color::Red, "DND"),
-                "BeRightBack" => (Color::Yellow, "BRB"),
-                "Away" => (Color::Yellow, "Away"),
-                "Offline" => (Color::DarkGray, "Offline"),
-                _ => (Color::Green, "Online"),
-            };
+            let (color, label) =
+                super::presence_picker::status_style(presence).unwrap_or((Color::Green, "Online"));
             Span::styled(label, Style::default().fg(color))
         } else {
             Span::styled("Connected", Style::default().fg(Color::Green))
@@ -98,30 +91,17 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 
 /// Render the bottom status bar.
 pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
-    let mode_text = match app.mode {
-        AppMode::Setup => "SETUP",
-        AppMode::Authenticating => "AUTH",
-        AppMode::Normal => "NORMAL",
-        AppMode::Input => "INSERT",
-        AppMode::ChannelSwitcher => "SWITCH",
-        AppMode::MessageSelect => "SELECT",
-        AppMode::ReactionPicker => "REACT",
-        AppMode::PresencePicker => "STATUS",
-        AppMode::Help => "HELP",
-        AppMode::Debug => "DEBUG",
-    };
-
-    let mode_color = match app.mode {
-        AppMode::Setup => Color::Red,
-        AppMode::Authenticating => Color::Yellow,
-        AppMode::Normal => Color::Blue,
-        AppMode::Input => Color::Green,
-        AppMode::ChannelSwitcher => Color::Yellow,
-        AppMode::MessageSelect => Color::Magenta,
-        AppMode::ReactionPicker => Color::Yellow,
-        AppMode::PresencePicker => Color::Cyan,
-        AppMode::Help => Color::Cyan,
-        AppMode::Debug => Color::Yellow,
+    let (mode_text, mode_color) = match app.mode {
+        AppMode::Setup => ("SETUP", Color::Red),
+        AppMode::Authenticating => ("AUTH", Color::Yellow),
+        AppMode::Normal => ("NORMAL", Color::Blue),
+        AppMode::Input => ("INSERT", Color::Green),
+        AppMode::ChannelSwitcher => ("SWITCH", Color::Yellow),
+        AppMode::MessageSelect => ("SELECT", Color::Magenta),
+        AppMode::ReactionPicker => ("REACT", Color::Yellow),
+        AppMode::PresencePicker => ("STATUS", Color::Cyan),
+        AppMode::Help => ("HELP", Color::Cyan),
+        AppMode::Debug => ("DEBUG", Color::Yellow),
     };
 
     let default_hint = match app.mode {

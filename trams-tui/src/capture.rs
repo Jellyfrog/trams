@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
 use serde::{Deserialize, Serialize};
 use trams_api::models::{Channel, Chat, Message, Team, User};
+
+use crate::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedTeamNode {
@@ -25,6 +29,90 @@ pub struct CapturedState {
     pub conversations: Vec<CapturedConversation>,
 }
 
+impl CapturedConversation {
+    /// The conversation this entry points at. Channel ids are stored as
+    /// `"{team_id}:{channel_id}"`.
+    pub fn to_conversation(&self) -> Option<ActiveConversation> {
+        match self.kind.as_str() {
+            "channel" => {
+                let (team_id, channel_id) = self.id.split_once(':')?;
+                Some(ActiveConversation::Channel {
+                    team_id: team_id.to_string(),
+                    channel_id: channel_id.to_string(),
+                })
+            }
+            "chat" => Some(ActiveConversation::Chat {
+                chat_id: self.id.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl CapturedState {
+    /// Rebuild the `App` this capture was taken from, opened on one conversation.
+    ///
+    /// An out-of-range `conversation_idx` leaves the app with no active conversation.
+    pub fn into_app(self, conversation_idx: usize) -> App {
+        let mut app = App::new();
+        app.user = Some(self.user);
+        app.mode = AppMode::Normal;
+        app.focus = Focus::Sidebar;
+        app.connected = true;
+        app.enable_images = false;
+
+        app.teams = self
+            .teams
+            .into_iter()
+            .map(|node| {
+                // `team_id` isn't part of the Graph payload, so restore it here.
+                let mut channels = node.channels;
+                for ch in &mut channels {
+                    ch.team_id = node.team.id.clone();
+                }
+                TeamNode {
+                    team: node.team,
+                    channels,
+                    collapsed: false,
+                }
+            })
+            .collect();
+
+        app.chats = self.chats;
+        app.rebuild_sidebar();
+
+        if let Some(conv) = self.conversations.get(conversation_idx) {
+            app.messages = conv.messages.clone();
+            if let Some(active) = conv.to_conversation() {
+                app.active = active;
+            }
+        }
+
+        app
+    }
+}
+
+/// Draw `app` into an off-screen buffer and return its lines, right-trimmed.
+pub fn render_to_lines(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("Failed to create terminal");
+
+    terminal
+        .draw(|frame| crate::ui::render(frame, app))
+        .expect("Failed to render");
+
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            let mut line = String::new();
+            for x in 0..buffer.area.width {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            line.trim_end().to_string()
+        })
+        .collect()
+}
+
 struct Anonymizer {
     map: HashMap<String, String>,
     counters: HashMap<String, usize>,
@@ -38,41 +126,39 @@ impl Anonymizer {
         }
     }
 
-    /// Return a mapped ID like `{prefix}-{NNNN}`, creating a new one if unseen.
-    fn id(&mut self, prefix: &str, original: &str) -> String {
+    /// Return the replacement for `original`, minting one from `fmt` if unseen.
+    /// `counter_key` selects which counter the new value is numbered from.
+    fn mapped(
+        &mut self,
+        counter_key: &str,
+        original: &str,
+        fmt: impl Fn(usize) -> String,
+    ) -> String {
         if let Some(mapped) = self.map.get(original) {
             return mapped.clone();
         }
-        let counter = self.counters.entry(prefix.to_string()).or_insert(0);
+        let counter = self.counters.entry(counter_key.to_string()).or_insert(0);
         *counter += 1;
-        let replacement = format!("{prefix}-{:04}", *counter);
+        let replacement = fmt(*counter);
         self.map.insert(original.to_string(), replacement.clone());
         replacement
+    }
+
+    /// Return a mapped ID like `{prefix}-{NNNN}`, creating a new one if unseen.
+    fn id(&mut self, prefix: &str, original: &str) -> String {
+        self.mapped(prefix, original, |n| format!("{prefix}-{n:04}"))
     }
 
     /// Return a mapped name like `{Prefix} {N}`.
     fn name(&mut self, prefix: &str, original: &str) -> String {
-        if let Some(mapped) = self.map.get(original) {
-            return mapped.clone();
-        }
-        let counter_key = format!("{prefix}_name");
-        let counter = self.counters.entry(counter_key).or_insert(0);
-        *counter += 1;
-        let replacement = format!("{prefix} {}", *counter);
-        self.map.insert(original.to_string(), replacement.clone());
-        replacement
+        self.mapped(&format!("{prefix}_name"), original, |n| {
+            format!("{prefix} {n}")
+        })
     }
 
     /// Return a mapped email like `userN@example.com`.
     fn email(&mut self, original: &str) -> String {
-        if let Some(mapped) = self.map.get(original) {
-            return mapped.clone();
-        }
-        let counter = self.counters.entry("email".to_string()).or_insert(0);
-        *counter += 1;
-        let replacement = format!("user{}@example.com", *counter);
-        self.map.insert(original.to_string(), replacement.clone());
-        replacement
+        self.mapped("email", original, |n| format!("user{n}@example.com"))
     }
 
     fn anonymize_user(&mut self, user: &mut User) {

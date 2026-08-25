@@ -8,6 +8,7 @@ description = "Microsoft Graph API client for Teams messaging"
 
 [dependencies]
 tokio = { workspace = true }
+futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }

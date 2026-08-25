@@ -10,6 +10,9 @@ use chrono::{Datelike, Local};
 use std::collections::HashMap;
 
 use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
+use std::collections::HashSet;
+
+use crate::html;
 
 /// Tracked image position for overlay rendering.
 struct ImageOverlay {
@@ -79,6 +82,14 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let image_max_cols = inner_width.saturating_sub(4).max(10); // indent margin
 
+    // Parents that have at least one reply — collected once instead of
+    // rescanning every message for every message.
+    let parents_with_replies: HashSet<&str> = app
+        .messages
+        .iter()
+        .filter_map(|m| m.reply_to_id.as_deref())
+        .collect();
+
     // Build items and track image overlay positions.
     let mut overlays: Vec<ImageOverlay> = Vec::new();
     let mut items: Vec<ListItem> = Vec::new();
@@ -136,16 +147,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                 .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
                 .unwrap_or_default();
 
-            let sender = msg
-                .from
-                .as_ref()
-                .and_then(|f| {
-                    f.user
-                        .as_ref()
-                        .and_then(|u| u.display_name.clone())
-                        .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
-                })
-                .unwrap_or_else(|| "Unknown".into());
+            let sender = msg.sender_name().unwrap_or("Unknown").to_string();
 
             let raw_content = msg
                 .body
@@ -162,11 +164,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             // Collapse indicator for parent messages that have replies.
             let collapse_indicator = if !is_reply {
-                let has_replies = app
-                    .messages
-                    .iter()
-                    .any(|m| m.reply_to_id.as_deref() == Some(&msg.id));
-                if has_replies {
+                if parents_with_replies.contains(msg.id.as_str()) {
                     if app.collapsed_threads.contains(&msg.id) {
                         "[▸] "
                     } else {
@@ -255,7 +253,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
 
             // Render inline images/GIFs.
-            let img_srcs = extract_img_srcs(&raw_content);
+            let img_srcs = html::img_srcs(&raw_content);
             for img_url in &img_srcs {
                 if !app.enable_images {
                     // Show a text placeholder with the filename.
@@ -381,17 +379,12 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
 
             // Highlight the reply target message when composing a reply.
+            // Only the parent of a thread is highlighted.
             let is_reply_target = app.mode == AppMode::Input
-                && app.reply_context.is_some()
-                && app
-                    .reply_context
-                    .as_ref()
-                    .map(|ctx| {
-                        ctx.message_id == msg.id
-                            || msg.reply_to_id.as_deref() == Some(&ctx.message_id)
-                    })
-                    .unwrap_or(false)
-                && msg.reply_to_id.is_none(); // only highlight parent
+                && msg.reply_to_id.is_none()
+                && app.reply_context.as_ref().is_some_and(|ctx| {
+                    ctx.message_id == msg.id || msg.reply_to_id.as_deref() == Some(&ctx.message_id)
+                });
 
             let mut style = Style::default();
             if is_selected {
@@ -635,66 +628,18 @@ fn extract_card_title(att: &Attachment) -> String {
         .to_string()
 }
 
-/// Extract `src` URLs from HTML tags matching a given tag name (e.g. `img`, `video`).
-fn extract_tag_srcs(html: &str, tag_name: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    let needle = format!("<{tag_name} ");
-    let mut search = html;
-    while let Some(pos) = search.find(&needle) {
-        let rest = &search[pos..];
-        let tag_end = rest.find('>').unwrap_or(rest.len());
-        let tag = &rest[..tag_end];
-
-        if let Some(src_pos) = tag.find("src=\"") {
-            let val_start = src_pos + 5;
-            if let Some(val_end) = tag[val_start..].find('"') {
-                let url = &tag[val_start..val_start + val_end];
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    urls.push(url.to_string());
-                }
-            }
-        }
-
-        search = &search[pos + needle.len()..];
-    }
-    urls
-}
-
-/// Extract image source URLs from HTML `<img>` tags.
-pub fn extract_img_srcs(html: &str) -> Vec<String> {
-    extract_tag_srcs(html, "img")
-}
-
-/// Extract video source URLs from HTML `<video>` tags.
-pub fn extract_video_srcs(html: &str) -> Vec<String> {
-    extract_tag_srcs(html, "video")
-}
-
 /// Extract video info strings from `<video>` tags (duration if available).
 fn extract_video_info(html: &str) -> Vec<String> {
-    let mut infos = Vec::new();
-    let needle = "<video ";
-    let mut search = html;
-    while let Some(pos) = search.find(needle) {
-        let rest = &search[pos..];
-        let tag_end = rest.find('>').unwrap_or(rest.len());
-        let tag = &rest[..tag_end];
-
-        let mut label = String::new();
-        // Extract data-duration="PT33S" -> "0:33"
-        if let Some(dur_pos) = tag.find("data-duration=\"") {
-            let val_start = dur_pos + 15;
-            if let Some(val_end) = tag[val_start..].find('"') {
-                let iso = &tag[val_start..val_start + val_end];
-                if let Some(formatted) = format_iso_duration(iso) {
-                    label = format!(" {formatted}");
-                }
-            }
-        }
-        infos.push(label);
-        search = &search[pos + needle.len()..];
-    }
-    infos
+    html::tags(html, "video")
+        .into_iter()
+        .map(|tag| {
+            // data-duration="PT33S" -> " 0:33"
+            html::attr_value(tag, "data-duration")
+                .and_then(format_iso_duration)
+                .map(|formatted| format!(" {formatted}"))
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// Format an ISO 8601 duration like "PT33S" or "PT1M5S" into "0:33" or "1:05".
@@ -746,30 +691,17 @@ fn strip_html(input: &str) -> String {
             match tag_name {
                 "br" | "br/" => out.push('\n'),
                 "li" => out.push_str("\n• "),
-                "p" | "/p" | "/div" | "/ul" | "/ol" => {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
+                "p" | "/p" | "/div" | "/ul" | "/ol" if !out.ends_with('\n') => out.push('\n'),
                 _ => {}
             }
             // Extract alt="..." if present (e.g. emoji).
-            if let Some(alt_start) = tag.find("alt=\"") {
-                let val_start = alt_start + 5;
-                if let Some(val_end) = tag[val_start..].find('"') {
-                    out.push_str(&tag[val_start..val_start + val_end]);
-                }
+            if let Some(alt) = html::attr_value(&tag, "alt") {
+                out.push_str(alt);
             }
         } else {
             out.push(c);
         }
     }
 
-    // Decode common HTML entities.
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+    html::decode_entities(&out)
 }
