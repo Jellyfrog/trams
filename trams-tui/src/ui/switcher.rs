@@ -1,26 +1,19 @@
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
+use ratatui::widgets::{Clear, List, ListItem, Paragraph};
 use ratatui::Frame;
 
-use crate::app::{App, AppMode, SidebarItem};
+use crate::app::{App, SidebarItem};
 
 pub fn render(frame: &mut Frame, app: &App) {
-    if app.mode != AppMode::ChannelSwitcher {
-        return;
-    }
-
     let area = frame.area();
     let popup = super::layout::centered_percent(area, 50, 50);
 
     // Clear the area behind the popup.
     frame.render_widget(Clear, popup);
 
-    let block = Block::default()
-        .title(" Switch Channel (Ctrl-g) ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+    let block = super::layout::popup_block(" Switch Channel (Ctrl-g) ", Color::Cyan);
 
     let inner = block.inner(popup);
     frame.render_widget(block, popup);

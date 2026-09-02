@@ -3,13 +3,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{App, AppMode};
+use crate::app::App;
 
 pub fn render(frame: &mut Frame, app: &App) {
-    if app.mode != AppMode::Debug {
-        return;
-    }
-
     let area = frame.area();
 
     // Use most of the screen.

@@ -9,7 +9,7 @@ use trams_tui::ui;
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use crossterm::event::{
@@ -24,7 +24,7 @@ use ratatui::layout::Position;
 use ratatui::Terminal;
 use tokio::sync::broadcast;
 use tracing::{debug, error, info};
-use trams_api::models::{ChangeNotification, Channel, Chat, Team, User};
+use trams_api::models::{ChangeNotification, Channel};
 use trams_api::{
     AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
     SubscriptionTarget,
@@ -33,7 +33,7 @@ use trams_api::{
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
 use app::{
-    ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext, TeamNode,
+    ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext,
     PRESENCE_TYPES, REACTION_TYPES,
 };
 use config::Config;
@@ -46,8 +46,9 @@ struct Cli {
     config: Option<String>,
 
     /// Log level (trace, debug, info, warn, error).
-    #[arg(long, default_value = "warn")]
-    log_level: String,
+    /// Overrides `log_level` in the config file.
+    #[arg(long)]
+    log_level: Option<String>,
 
     /// Dump messages from a channel or chat and exit (for debugging).
     /// Format: "team_id:channel_id" for channels, or "chat_id" for chats.
@@ -73,17 +74,19 @@ enum AuthResult {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(&cli.log_level)
-        .with_writer(io::stderr)
-        .init();
-
-    let config = if let Some(path) = &cli.config {
+    // Load the config first: it supplies the log level when --log-level is absent.
+    let config: Config = if let Some(path) = &cli.config {
         let content = std::fs::read_to_string(path)?;
         toml::from_str(&content)?
     } else {
         Config::load()
     };
+
+    let log_level = cli.log_level.as_deref().unwrap_or(&config.log_level);
+    tracing_subscriber::fmt()
+        .with_env_filter(log_level)
+        .with_writer(io::stderr)
+        .init();
 
     // --dump mode: fetch messages and print debug info, then exit.
     if let Some(ref target) = cli.dump {
@@ -131,6 +134,7 @@ async fn run_app(
     app.config_path = Config::config_path().display().to_string();
     app.newest_bottom = config.newest_bottom;
     app.enable_images = config.enable_images;
+    app.sidebar_width = config.sidebar_width;
     app.image_picker = Some(picker);
     app.load_read_state();
 
@@ -171,7 +175,6 @@ async fn run_app(
         app.mode = AppMode::Authenticating;
         app.auth_verification_uri = Some(dc.verification_uri.clone());
         app.auth_user_code = Some(dc.user_code.clone());
-        app.auth_message = Some(dc.message.clone());
 
         // Spawn background auth polling task.
         let (auth_tx, mut auth_rx) = tokio::sync::mpsc::channel::<AuthResult>(1);
@@ -240,7 +243,6 @@ async fn post_auth_startup(
     app.connected = true;
 
     // Clear auth state.
-    app.auth_message = None;
     app.auth_user_code = None;
     app.auth_verification_uri = None;
     app.auth_error = None;
@@ -250,31 +252,42 @@ async fn post_auth_startup(
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
     let webhook_port = config.webhook_port;
-    let tunnel = if config.enable_tunnel {
-        app.startup_status = Some("Starting tunnel...".into());
-        let _ = terminal.draw(|frame| ui::render(frame, app));
-        Some(CloudflareTunnel::start(webhook_port).await?)
-    } else {
-        None
-    };
 
-    let notification_url = tunnel
+    // The tunnel handshake and the Graph fetches are independent, so overlap
+    // them: startup costs max(tunnel, workspace) rather than their sum.
+    app.startup_status = Some("Starting tunnel and loading teams...".into());
+    let _ = terminal.draw(|frame| ui::render(frame, app));
+
+    let enable_tunnel = config.enable_tunnel;
+    let (tunnel_result, workspace_result) = tokio::join!(
+        async {
+            if enable_tunnel {
+                CloudflareTunnel::start(webhook_port).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+        load_workspace(&client),
+    );
+
+    let tunnel = tunnel_result?;
+
+    let base_url = tunnel
         .as_ref()
-        .map(|t| t.webhook_url())
-        .unwrap_or_else(|| format!("http://localhost:{webhook_port}/webhook"));
+        .map(|t| t.public_url().to_string())
+        .unwrap_or_else(|| format!("http://localhost:{webhook_port}"));
 
-    let (sub_manager, event_rx, mut lifecycle_rx) = SubscriptionManager::new(notification_url);
+    let (sub_manager, event_rx, mut lifecycle_rx) = SubscriptionManager::new(base_url);
     let sub_manager = Arc::new(sub_manager);
 
     trams_api::webhook::start_webhook_server(webhook_port, sub_manager.clone()).await?;
 
-    // Load initial data.
-    app.startup_status = Some("Loading teams and chats...".into());
-    let _ = terminal.draw(|frame| ui::render(frame, app));
-
-    if let Err(e) = load_initial_data(app, &client).await {
-        app.status_message = Some(format!("Failed to load data: {e}"));
-        error!("Failed to load initial data: {e}");
+    match workspace_result {
+        Ok(workspace) => app.populate_workspace(workspace),
+        Err(e) => {
+            app.status_message = Some(format!("Failed to load data: {e}"));
+            error!("Failed to load initial data: {e}");
+        }
     }
 
     app.startup_status = None;
@@ -310,12 +323,22 @@ async fn post_auth_startup(
     // Main event loop.
     let event_handler = EventHandler::new(Duration::from_millis(100));
 
+    // The header's "Ns ago" is the only thing that moves without a state change,
+    // so an idle screen still refreshes once a second.
+    const IDLE_REFRESH: Duration = Duration::from_secs(1);
+    let mut last_draw = Instant::now();
+
     while app.running {
-        terminal.draw(|frame| ui::render(frame, app))?;
+        if app.dirty || last_draw.elapsed() >= IDLE_REFRESH {
+            terminal.draw(|frame| ui::render(frame, app))?;
+            app.dirty = false;
+            last_draw = Instant::now();
+        }
 
         // Load more messages when scrolled to the oldest loaded message.
         if app.at_oldest_message && app.messages_next_link.is_some() && !app.loading_more {
             load_more_messages(app, &client, terminal, &img_tx).await;
+            app.dirty = true;
         }
 
         // Check for webhook notifications (non-blocking). Graph delivers these in
@@ -329,14 +352,17 @@ async fn post_auth_startup(
             reload_active_messages(app, &client).await;
             queue_image_fetches(app, &img_tx);
         }
+        app.dirty |= reload_active;
 
         // Handle lifecycle events (non-blocking).
         while let Ok(event) = lifecycle_rx.try_recv() {
             handle_lifecycle_event(&client, &sub_manager, event).await;
+            app.dirty = true;
         }
 
         // Drain completed image fetches (non-blocking).
         while let Ok((url, maybe_bytes)) = img_rx.try_recv() {
+            app.dirty = true;
             match maybe_bytes {
                 Some(bytes) => {
                     if let Some(picker) = &app.image_picker {
@@ -364,13 +390,15 @@ async fn post_auth_startup(
 
         match event_handler.next()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                app.dirty = true;
                 let action = resolve(key, &app.mode);
                 handle_action(app, &client, &sub_manager, terminal, &img_tx, action).await;
             }
             Event::Mouse(mouse) => {
+                app.dirty = true;
                 handle_mouse(app, &client, &sub_manager, terminal, &img_tx, mouse).await;
             }
-            Event::Resize(_, _) => {} // ratatui handles resize
+            Event::Resize(_, _) => app.dirty = true, // ratatui handles resize
             _ => {}
         }
     }
@@ -392,31 +420,11 @@ async fn post_auth_startup(
     Ok(())
 }
 
-async fn load_initial_data(app: &mut App, client: &Arc<GraphClient>) -> trams_api::Result<()> {
-    let (user, teams, chats) = load_workspace(client).await?;
-
-    app.user = Some(user);
-    app.chats = chats;
-    app.teams = teams
-        .into_iter()
-        .map(|(team, channels)| TeamNode {
-            team,
-            channels,
-            collapsed: false,
-        })
-        .collect();
-
-    app.rebuild_sidebar();
-    Ok(())
-}
-
 /// Fetch the signed-in user, their teams with channels, and their chats.
 ///
 /// Everything that can overlap does: the three top-level calls run together, and
 /// the per-team channel fetches fan out across a `JoinSet`.
-async fn load_workspace(
-    client: &Arc<GraphClient>,
-) -> trams_api::Result<(User, Vec<(Team, Vec<Channel>)>, Vec<Chat>)> {
+async fn load_workspace(client: &Arc<GraphClient>) -> trams_api::Result<trams_tui::app::Workspace> {
     let (user_result, teams_result, chats_result) =
         tokio::join!(client.me(), client.list_joined_teams(), client.list_chats());
 
@@ -550,7 +558,7 @@ async fn handle_action(
                 }
                 app.close_overlay();
             } else if app.mode == AppMode::ReactionPicker {
-                if let Some(msg_idx) = app.reaction_target.take() {
+                if let Some(msg_idx) = app.selected_message {
                     let (emoji, _) = REACTION_TYPES[app.reaction_index];
                     if let Some(resource_path) = app.message_resource_path(msg_idx) {
                         if let Err(e) = client.set_reaction(&resource_path, emoji).await {
@@ -738,12 +746,9 @@ async fn handle_action(
             }
         }
         Action::React => {
-            if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
-                    app.reaction_target = Some(idx);
-                    app.reaction_index = 0;
-                    app.mode = AppMode::ReactionPicker;
-                }
+            if app.mode == AppMode::MessageSelect && app.selected_message.is_some() {
+                app.reaction_index = 0;
+                app.mode = AppMode::ReactionPicker;
             }
         }
         Action::SetPresence => {
@@ -890,7 +895,7 @@ async fn handle_action(
                         if let Some(resource_path) = app.message_resource_path(idx) {
                             match client.delete_message(&resource_path).await {
                                 Ok(()) => {
-                                    app.messages.remove(idx);
+                                    app.remove_message(idx);
                                     app.status_message = Some("Message deleted".into());
                                     if app.messages.is_empty() {
                                         app.selected_message = None;
@@ -980,7 +985,7 @@ async fn handle_action(
         Action::WordRight => app.input_word_right(),
         Action::HistoryPrev => app.history_prev(),
         Action::HistoryNext => app.history_next(),
-        Action::NextUnread | Action::None => {}
+        Action::None => {}
     }
 }
 
@@ -1003,7 +1008,7 @@ async fn switch_conversation(
     }
 
     app.active = conversation;
-    app.messages.clear();
+    app.clear_messages();
     app.message_scroll = 0;
     app.selected_message = None;
     app.messages_next_link = None;
@@ -1037,7 +1042,7 @@ async fn switch_conversation(
                     "Loaded {} {kind} messages, {with_reactions} with reactions",
                     msgs.len()
                 );
-                app.messages = msgs;
+                app.set_messages(msgs);
                 app.messages_next_link = next_link;
             }
             Err(e) => {
@@ -1079,19 +1084,12 @@ async fn load_more_messages(
     app.at_oldest_message = false;
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
-    let result = match &app.active {
-        ActiveConversation::Channel { .. } => client.load_more_channel_messages(&next_link).await,
-        ActiveConversation::Chat { .. } => client.load_more_chat_messages(&next_link).await,
-        ActiveConversation::None => {
-            app.loading_more = false;
-            return;
-        }
-    };
+    let result = client.load_more_messages(&next_link).await;
 
     match result {
         Ok((msgs, new_next_link)) => {
             debug!("Loaded {} older messages", msgs.len());
-            app.messages.extend(msgs);
+            app.extend_messages(msgs);
             app.messages_next_link = new_next_link;
         }
         Err(e) => {
@@ -1260,8 +1258,10 @@ async fn handle_webhook_notification(
                     app.mark_unread(&notif_id);
 
                     // Fire a desktop notification for background messages.
-                    let conv_name = conversation_name_by_id(app, &notif_id);
-                    send_desktop_notification(&conv_name);
+                    let conv_name = app
+                        .conversation_name(&notif_id)
+                        .unwrap_or_else(|| "New message".into());
+                    send_desktop_notification(conv_name);
 
                     return false;
                 }
@@ -1280,14 +1280,14 @@ async fn reload_active_messages(app: &mut App, client: &GraphClient) {
             channel_id,
         } => {
             if let Ok((msgs, next_link)) = client.list_channel_messages(team_id, channel_id).await {
-                app.messages = msgs;
+                app.set_messages(msgs);
                 app.messages_next_link = next_link;
             }
         }
         ActiveConversation::Chat { chat_id } => {
             let chat_id = chat_id.clone();
             if let Ok((msgs, next_link)) = client.list_chat_messages(&chat_id).await {
-                app.messages = msgs;
+                app.set_messages(msgs);
                 app.messages_next_link = next_link;
             }
             app.bump_chat(&chat_id);
@@ -1487,36 +1487,19 @@ fn queue_image_fetches(
     }
 }
 
-/// Look up a conversation's display name by its ID (channel_id or chat_id).
-fn conversation_name_by_id(app: &App, id: &str) -> String {
-    // Check channels.
-    for team_node in &app.teams {
-        for ch in &team_node.channels {
-            if ch.id == id {
-                return format!(
-                    "#{} - {}",
-                    ch.display_name.as_deref().unwrap_or("unknown"),
-                    team_node.team.display_name.as_deref().unwrap_or("unknown"),
-                );
-            }
-        }
-    }
-    // Check chats.
-    for chat in &app.chats {
-        if chat.id == id {
-            return chat.topic.clone().unwrap_or_else(|| "Chat".into());
-        }
-    }
-    "New message".into()
-}
-
 /// Send a desktop notification for a background message.
-fn send_desktop_notification(summary: &str) {
-    let _ = notify_rust::Notification::new()
-        .summary("Trams - Microsoft Teams")
-        .body(summary)
-        .timeout(5000)
-        .show();
+///
+/// `show()` is a blocking IPC round trip (D-Bus on Linux, `osascript` on
+/// macOS), so it runs off the event loop: a burst of notifications must not
+/// stall rendering or input.
+fn send_desktop_notification(summary: String) {
+    tokio::task::spawn_blocking(move || {
+        let _ = notify_rust::Notification::new()
+            .summary("Trams - Microsoft Teams")
+            .body(&summary)
+            .timeout(5000)
+            .show();
+    });
 }
 
 async fn subscription_renewal_loop(
@@ -1552,16 +1535,7 @@ async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
     println!("Got {} messages\n", messages.len());
 
     for (i, msg) in messages.iter().enumerate() {
-        let sender = msg
-            .from
-            .as_ref()
-            .and_then(|f| {
-                f.user
-                    .as_ref()
-                    .and_then(|u| u.display_name.clone())
-                    .or_else(|| f.application.as_ref().and_then(|a| a.display_name.clone()))
-            })
-            .unwrap_or_else(|| "?".into());
+        let sender = msg.sender_name().unwrap_or("?");
         let body = msg
             .body
             .as_ref()

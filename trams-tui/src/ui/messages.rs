@@ -12,8 +12,6 @@ use std::collections::HashMap;
 use crate::app::{App, AppMode, CachedImage, Focus, REACTION_TYPES};
 use std::collections::HashSet;
 
-use crate::html;
-
 /// Tracked image position for overlay rendering.
 struct ImageOverlay {
     /// URL key into the image cache.
@@ -149,13 +147,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let sender = msg.sender_name().unwrap_or("Unknown").to_string();
 
-            let raw_content = msg
-                .body
-                .as_ref()
-                .and_then(|b| b.content.clone())
-                .unwrap_or_default();
-
-            let content = strip_html(&raw_content);
+            let rendered = &app.rendered[*orig_idx];
+            let content = rendered.text.as_str();
 
             let is_selected =
                 app.mode == AppMode::MessageSelect && app.selected_message == Some(*orig_idx);
@@ -253,8 +246,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
 
             // Render inline images/GIFs.
-            let img_srcs = html::img_srcs(&raw_content);
-            for img_url in &img_srcs {
+            let img_srcs = &rendered.img_srcs;
+            for img_url in img_srcs {
                 if !app.enable_images {
                     // Show a text placeholder with the filename.
                     let name = img_url
@@ -318,8 +311,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
             }
 
             // Render inline videos.
-            let video_infos = extract_video_info(&raw_content);
-            for info in &video_infos {
+            let video_infos = &rendered.video_infos;
+            for info in video_infos {
                 lines.push(Line::from(vec![
                     Span::raw(format!("{indent}  ")),
                     Span::styled(
@@ -626,82 +619,4 @@ fn extract_card_title(att: &Attachment) -> String {
         .next()
         .unwrap_or("card")
         .to_string()
-}
-
-/// Extract video info strings from `<video>` tags (duration if available).
-fn extract_video_info(html: &str) -> Vec<String> {
-    html::tags(html, "video")
-        .into_iter()
-        .map(|tag| {
-            // data-duration="PT33S" -> " 0:33"
-            html::attr_value(tag, "data-duration")
-                .and_then(format_iso_duration)
-                .map(|formatted| format!(" {formatted}"))
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-/// Format an ISO 8601 duration like "PT33S" or "PT1M5S" into "0:33" or "1:05".
-fn format_iso_duration(iso: &str) -> Option<String> {
-    let s = iso.strip_prefix("PT")?;
-    let mut minutes: u64 = 0;
-    let mut seconds: u64 = 0;
-    let mut num = String::new();
-    for c in s.chars() {
-        match c {
-            '0'..='9' => num.push(c),
-            'H' => {
-                minutes += num.parse::<u64>().unwrap_or(0) * 60;
-                num.clear();
-            }
-            'M' => {
-                minutes += num.parse::<u64>().unwrap_or(0);
-                num.clear();
-            }
-            'S' => {
-                seconds = num.parse::<u64>().unwrap_or(0);
-                num.clear();
-            }
-            _ => {}
-        }
-    }
-    Some(format!("{}:{:02}", minutes, seconds))
-}
-
-/// Naive HTML tag stripping for message display.
-/// Extracts `alt` attributes from tags (e.g. emoji) so their text is preserved.
-fn strip_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '<' {
-            // Collect the entire tag content.
-            let mut tag = String::new();
-            for tc in chars.by_ref() {
-                if tc == '>' {
-                    break;
-                }
-                tag.push(tc);
-            }
-            let tag_lower = tag.to_lowercase();
-            let tag_name = tag_lower.split_whitespace().next().unwrap_or("");
-            // Convert block-level tags to text equivalents.
-            match tag_name {
-                "br" | "br/" => out.push('\n'),
-                "li" => out.push_str("\n• "),
-                "p" | "/p" | "/div" | "/ul" | "/ol" if !out.ends_with('\n') => out.push('\n'),
-                _ => {}
-            }
-            // Extract alt="..." if present (e.g. emoji).
-            if let Some(alt) = html::attr_value(&tag, "alt") {
-                out.push_str(alt);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-
-    html::decode_entities(&out)
 }

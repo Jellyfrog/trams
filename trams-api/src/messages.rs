@@ -53,8 +53,11 @@ impl GraphClient {
         Ok((Self::flatten_channel_messages(resp.value), next_link))
     }
 
-    /// Load the next page of channel messages using a pagination link.
-    pub async fn load_more_channel_messages(
+    /// Load the next page of messages using a pagination link.
+    ///
+    /// Works for both channels and chats: flattening is the identity for chat
+    /// messages, which carry no replies.
+    pub async fn load_more_messages(
         &self,
         next_link: &str,
     ) -> Result<(Vec<Message>, Option<String>)> {
@@ -76,20 +79,6 @@ impl GraphClient {
         }
         all_messages
     }
-
-    /// List replies to a specific channel message.
-    pub async fn list_message_replies(
-        &self,
-        team_id: &str,
-        channel_id: &str,
-        message_id: &str,
-    ) -> Result<Vec<Message>> {
-        self.get_all_pages(&format!(
-            "/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies"
-        ))
-        .await
-    }
-
     /// Send a reply to a channel message thread.
     pub async fn send_channel_reply(
         &self,
@@ -134,16 +123,6 @@ impl GraphClient {
             .await?;
         Ok((resp.value, resp.next_link))
     }
-
-    /// Load the next page of chat messages using a pagination link.
-    pub async fn load_more_chat_messages(
-        &self,
-        next_link: &str,
-    ) -> Result<(Vec<Message>, Option<String>)> {
-        let resp: GraphResponse<Message> = self.get(next_link).await?;
-        Ok((resp.value, resp.next_link))
-    }
-
     /// Send a message to a chat.
     pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<Message> {
         let body = SendMessage::text(content);
@@ -158,13 +137,6 @@ impl GraphClient {
         self.reaction(resource_path, "setReaction", reaction_type)
             .await
     }
-
-    /// Remove a reaction from a message.
-    pub async fn unset_reaction(&self, resource_path: &str, reaction_type: &str) -> Result<()> {
-        self.reaction(resource_path, "unsetReaction", reaction_type)
-            .await
-    }
-
     async fn reaction(&self, resource_path: &str, action: &str, reaction_type: &str) -> Result<()> {
         self.post_no_content(
             &format!("{resource_path}/{action}"),

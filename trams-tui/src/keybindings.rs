@@ -21,7 +21,6 @@ pub enum Action {
     /// Previous channel/chat (Ctrl-p).
     PrevChannel,
     /// Jump to next unread (Alt-a).
-    NextUnread,
     /// Open channel switcher (Ctrl-g).
     ChannelSwitcher,
     /// Enter message select mode (Ctrl-s).
@@ -122,7 +121,6 @@ fn resolve_normal(key: KeyEvent) -> Action {
         (KeyModifiers::NONE, KeyCode::Tab) => Action::ToggleFocus,
         (KeyModifiers::CONTROL, KeyCode::Char('n')) => Action::NextChannel,
         (KeyModifiers::CONTROL, KeyCode::Char('p')) => Action::PrevChannel,
-        (KeyModifiers::ALT, KeyCode::Char('a')) => Action::NextUnread,
         (KeyModifiers::CONTROL, KeyCode::Char('g')) => Action::ChannelSwitcher,
         (KeyModifiers::CONTROL, KeyCode::Char('s')) => Action::MessageSelectMode,
         (KeyModifiers::NONE, KeyCode::Up | KeyCode::Char('k')) => Action::Up,

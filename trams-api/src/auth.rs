@@ -202,8 +202,4 @@ impl AuthManager {
         debug!("Token cached to {}", self.cache_path.display());
         Ok(())
     }
-
-    pub async fn is_authenticated(&self) -> bool {
-        self.token.read().await.is_some()
-    }
 }

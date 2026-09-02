@@ -3,13 +3,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{App, AppMode, REACTION_TYPES};
+use crate::app::{App, REACTION_TYPES};
 
 pub fn render(frame: &mut Frame, app: &App) {
-    if app.mode != AppMode::ReactionPicker {
-        return;
-    }
-
     let area = frame.area();
 
     // Center a small box horizontally, position it in the lower third.

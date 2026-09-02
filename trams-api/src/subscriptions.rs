@@ -65,7 +65,7 @@ impl SubscriptionTarget {
 
 /// Manages Graph API subscriptions and their lifecycle.
 pub struct SubscriptionManager {
-    notification_url: String,
+    base_url: String,
     client_state: String,
     active: tokio::sync::RwLock<Vec<(SubscriptionTarget, Subscription)>>,
     event_tx: broadcast::Sender<ChangeNotification>,
@@ -74,7 +74,7 @@ pub struct SubscriptionManager {
 
 impl SubscriptionManager {
     pub fn new(
-        notification_url: String,
+        base_url: String,
     ) -> (
         Self,
         broadcast::Receiver<ChangeNotification>,
@@ -86,7 +86,7 @@ impl SubscriptionManager {
 
         (
             Self {
-                notification_url,
+                base_url,
                 client_state,
                 active: tokio::sync::RwLock::new(Vec::new()),
                 event_tx,
@@ -95,6 +95,16 @@ impl SubscriptionManager {
             event_rx,
             lifecycle_rx,
         )
+    }
+
+    /// Endpoint the Graph API posts change notifications to.
+    fn webhook_url(&self) -> String {
+        format!("{}{}", self.base_url, crate::webhook::WEBHOOK_PATH)
+    }
+
+    /// Endpoint the Graph API posts subscription lifecycle events to.
+    fn lifecycle_url(&self) -> String {
+        format!("{}{}", self.base_url, crate::webhook::LIFECYCLE_PATH)
     }
 
     /// Subscribe to change notifications for a target resource.
@@ -116,7 +126,7 @@ impl SubscriptionManager {
 
         // lifecycleNotificationUrl is required when expiration > 1 hour.
         let lifecycle_url = if expiration > Duration::hours(1) {
-            Some(self.notification_url.replace("/webhook", "/lifecycle"))
+            Some(self.lifecycle_url())
         } else {
             None
         };
@@ -125,7 +135,7 @@ impl SubscriptionManager {
             id: None,
             resource: target.resource(),
             change_type: target.change_type().to_string(),
-            notification_url: self.notification_url.clone(),
+            notification_url: self.webhook_url(),
             expiration_date_time: Utc::now() + expiration,
             client_state: Some(self.client_state.clone()),
             lifecycle_notification_url: lifecycle_url,
