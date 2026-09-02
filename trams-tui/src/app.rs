@@ -394,6 +394,27 @@ impl App {
         self.messages.extend(msgs);
     }
 
+    /// Replace the message with the same id, or insert a new one as the newest.
+    ///
+    /// Returns `false` when the message cannot be placed from its own content
+    /// alone — a reply needs the thread ordering that only a full page gives —
+    /// so the caller can fall back to refetching the conversation.
+    #[must_use]
+    pub fn upsert_message(&mut self, msg: Message) -> bool {
+        if let Some(i) = self.messages.iter().position(|m| m.id == msg.id) {
+            self.rendered[i] = RenderedBody::build(&msg);
+            self.messages[i] = msg;
+            return true;
+        }
+        if msg.reply_to_id.is_some() {
+            return false;
+        }
+        // The list is newest-first; the renderer flips it when newest_bottom.
+        self.rendered.insert(0, RenderedBody::build(&msg));
+        self.messages.insert(0, msg);
+        true
+    }
+
     /// Drop the message at `index`, keeping the derived bodies aligned.
     pub fn remove_message(&mut self, index: usize) {
         self.messages.remove(index);
@@ -877,6 +898,14 @@ impl App {
     }
 
     /// Get the plain text content of a message at the given index.
+    /// The message's body exactly as the message pane shows it.
+    ///
+    /// Yank and edit use this so what you copy is what you saw; `message_text`
+    /// stays the raw HTML for callers that need the markup (URL extraction).
+    pub fn displayed_text(&self, index: usize) -> Option<&str> {
+        self.rendered.get(index).map(|r| r.text.as_str())
+    }
+
     pub fn message_text(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
         msg.body.as_ref().and_then(|b| b.content.clone())

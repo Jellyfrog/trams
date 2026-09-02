@@ -345,14 +345,32 @@ async fn post_auth_startup(
         // bursts, so do the per-notification bookkeeping for all of them but refetch
         // the active conversation at most once.
         let mut reload_active = false;
+        let mut changed_paths: Vec<String> = Vec::new();
         while let Ok(notification) = notify_rx.try_recv() {
-            reload_active |= handle_webhook_notification(app, &sub_manager, &notification).await;
+            match handle_webhook_notification(app, &sub_manager, &notification).await {
+                ActiveUpdate::Nothing => {}
+                ActiveUpdate::Message(path) => changed_paths.push(path),
+                ActiveUpdate::Reload => reload_active = true,
+            }
+        }
+        // Fetch just the messages that changed; fall back to the whole page only
+        // when one cannot be placed, so paged-in history is preserved.
+        let spliced = !changed_paths.is_empty();
+        if !reload_active {
+            for path in &changed_paths {
+                if !splice_message(app, &client, path).await {
+                    reload_active = true;
+                    break;
+                }
+            }
         }
         if reload_active {
             reload_active_messages(app, &client).await;
-            queue_image_fetches(app, &img_tx);
         }
-        app.dirty |= reload_active;
+        if reload_active || spliced {
+            queue_image_fetches(app, &img_tx);
+            app.dirty = true;
+        }
 
         // Handle lifecycle events (non-blocking).
         while let Ok(event) = lifecycle_rx.try_recv() {
@@ -687,8 +705,7 @@ async fn handle_message_action(
                 if let Some(idx) = app.selected_message {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
-                            let content = app.message_text(idx).unwrap_or_default();
-                            let content = html::to_plain_text(&content);
+                            let content = app.displayed_text(idx).unwrap_or_default().to_string();
                             app.edit_context = Some(EditContext { resource_path });
                             app.input_buffer = content;
                             app.input_cursor = app.input_buffer.len();
@@ -741,8 +758,7 @@ async fn handle_message_action(
         Action::YankMessage => {
             if app.mode == AppMode::MessageSelect {
                 if let Some(idx) = app.selected_message {
-                    if let Some(content) = app.message_text(idx) {
-                        let content = html::to_plain_text(&content);
+                    if let Some(content) = app.displayed_text(idx) {
                         // Use OSC 52 escape sequence to copy to system clipboard.
                         // This works in most modern terminals (kitty, alacritty, iTerm2, etc.)
                         use base64::Engine;
@@ -1260,11 +1276,21 @@ async fn handle_mouse(
 
 /// Record one webhook notification. Returns true when it affects the conversation
 /// currently on screen, meaning its messages need refetching.
+/// What a change notification means for the conversation currently on screen.
+enum ActiveUpdate {
+    /// Nothing to do for the visible conversation.
+    Nothing,
+    /// One message changed; fetch just it from this Graph path.
+    Message(String),
+    /// Refetch the whole conversation — we could not identify a single message.
+    Reload,
+}
+
 async fn handle_webhook_notification(
     app: &mut App,
     sub_manager: &SubscriptionManager,
     notification: &ChangeNotification,
-) -> bool {
+) -> ActiveUpdate {
     // Track stats.
     app.last_event_time = Some(chrono::Utc::now());
     app.event_count += 1;
@@ -1314,13 +1340,42 @@ async fn handle_webhook_notification(
                         .unwrap_or_else(|| "New message".into());
                     send_desktop_notification(conv_name);
 
-                    return false;
+                    return ActiveUpdate::Nothing;
                 }
             }
         }
     }
 
-    true
+    // A deletion cannot be fetched, and a notification without a resource does
+    // not say what changed; both need the full page.
+    match notification.resource_path() {
+        Some(path) if !notification.is_deleted() => ActiveUpdate::Message(path),
+        _ => ActiveUpdate::Reload,
+    }
+}
+
+/// Fetch the single message a notification points at and splice it in.
+///
+/// Returns `false` if the fetch fails or the message cannot be placed, so the
+/// caller falls back to refetching the whole conversation.
+async fn splice_message(app: &mut App, client: &GraphClient, path: &str) -> bool {
+    match client.get::<trams_api::models::Message>(path).await {
+        Ok(msg) => {
+            if !app.upsert_message(msg) {
+                return false;
+            }
+            // Keep the chat's sidebar recency in step, as a full reload did.
+            if let ActiveConversation::Chat { chat_id } = &app.active {
+                let chat_id = chat_id.clone();
+                app.bump_chat(&chat_id);
+            }
+            true
+        }
+        Err(e) => {
+            debug!("Splice of {path} failed, falling back to reload: {e}");
+            false
+        }
+    }
 }
 
 /// Refetch the active conversation's messages in place.
