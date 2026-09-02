@@ -2,7 +2,7 @@ mod event;
 mod keybindings;
 
 use trams_tui::app;
-use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTeamNode};
+use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTarget, CapturedTeamNode};
 use trams_tui::config;
 use trams_tui::html;
 use trams_tui::ui;
@@ -26,8 +26,8 @@ use tokio::sync::broadcast;
 use tracing::{debug, error, info};
 use trams_api::models::{ChangeNotification, Channel};
 use trams_api::{
-    AuthManager, CloudflareTunnel, GraphClient, LifecycleEvent, SubscriptionManager,
-    SubscriptionTarget,
+    AuthManager, CloudflareTunnel, ConversationRef, GraphClient, LifecycleEvent,
+    SubscriptionManager, SubscriptionTarget,
 };
 
 use crate::event::{Event, EventHandler};
@@ -1102,22 +1102,16 @@ async fn switch_conversation(
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
-    // The two conversation kinds differ only in which endpoint they load from.
-    let loaded = match &app.active {
-        ActiveConversation::Channel {
-            team_id,
-            channel_id,
-        } => Some((
-            "channel",
-            client.list_channel_messages(team_id, channel_id).await,
-        )),
-        ActiveConversation::Chat { chat_id } => {
-            Some(("chat", client.list_chat_messages(chat_id).await))
-        }
-        ActiveConversation::None => None,
+    let loaded = match app.active.as_ref() {
+        Some(conv) => Some((conv.clone(), client.list_messages(&conv).await)),
+        None => None,
     };
 
-    if let Some((kind, result)) = loaded {
+    if let Some((conv, result)) = loaded {
+        let kind = match conv {
+            ConversationRef::Channel { .. } => "channel",
+            ConversationRef::Chat { .. } => "chat",
+        };
         match result {
             Ok((msgs, next_link)) => {
                 let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
@@ -1187,19 +1181,8 @@ async fn load_more_messages(
 }
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> trams_api::Result<()> {
-    match &app.active {
-        ActiveConversation::Channel {
-            team_id,
-            channel_id,
-        } => {
-            client
-                .send_channel_message(team_id, channel_id, content)
-                .await?;
-        }
-        ActiveConversation::Chat { chat_id } => {
-            client.send_chat_message(chat_id, content).await?;
-        }
-        ActiveConversation::None => {}
+    if let Some(conv) = app.active.as_ref() {
+        client.send_message(&conv, content).await?;
     }
     Ok(())
 }
@@ -1380,25 +1363,15 @@ async fn splice_message(app: &mut App, client: &GraphClient, path: &str) -> bool
 
 /// Refetch the active conversation's messages in place.
 async fn reload_active_messages(app: &mut App, client: &GraphClient) {
-    match &app.active {
-        ActiveConversation::Channel {
-            team_id,
-            channel_id,
-        } => {
-            if let Ok((msgs, next_link)) = client.list_channel_messages(team_id, channel_id).await {
-                app.set_messages(msgs);
-                app.messages_next_link = next_link;
-            }
-        }
-        ActiveConversation::Chat { chat_id } => {
-            let chat_id = chat_id.clone();
-            if let Ok((msgs, next_link)) = client.list_chat_messages(&chat_id).await {
-                app.set_messages(msgs);
-                app.messages_next_link = next_link;
-            }
-            app.bump_chat(&chat_id);
-        }
-        ActiveConversation::None => {}
+    let Some(conv) = app.active.as_ref() else {
+        return;
+    };
+    if let Ok((msgs, next_link)) = client.list_messages(&conv).await {
+        app.set_messages(msgs);
+        app.messages_next_link = next_link;
+    }
+    if let ConversationRef::Chat { chat_id } = &conv {
+        app.bump_chat(chat_id);
     }
 }
 
@@ -1715,8 +1688,10 @@ async fn capture_state(
         match client.list_channel_messages(team_id, channel_id).await {
             Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
-                    kind: "channel".into(),
-                    id: format!("{team_id}:{channel_id}"),
+                    target: CapturedTarget::Channel {
+                        team_id: team_id.clone(),
+                        channel_id: channel_id.clone(),
+                    },
                     name: name.clone(),
                     messages,
                 });
@@ -1733,8 +1708,9 @@ async fn capture_state(
         match client.list_chat_messages(&chat.id).await {
             Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
-                    kind: "chat".into(),
-                    id: chat.id.clone(),
+                    target: CapturedTarget::Chat {
+                        chat_id: chat.id.clone(),
+                    },
                     name: name.to_string(),
                     messages,
                 });

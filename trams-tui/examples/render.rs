@@ -44,7 +44,7 @@ fn main() {
         for (i, conv) in state.conversations.iter().enumerate() {
             println!(
                 "  [{i}] ({}) {} — {} messages",
-                conv.kind,
+                conv.target.kind(),
                 conv.name,
                 conv.messages.len()
             );
@@ -66,7 +66,7 @@ fn main() {
                 for (i, c) in state.conversations.iter().enumerate() {
                     eprintln!(
                         "  [{i}] ({}) {} — {} messages",
-                        c.kind,
+                        c.target.kind(),
                         c.name,
                         c.messages.len()
                     );

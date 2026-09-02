@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
 use trams_api::models::{Channel, Chat, Message, Team, User};
-use trams_api::{GraphClient, SubscriptionTarget};
+use trams_api::{ConversationRef, GraphClient, SubscriptionTarget};
 
 /// Cached image state for async loading.
 pub enum CachedImage {
@@ -84,6 +84,21 @@ pub enum ActiveConversation {
 }
 
 impl ActiveConversation {
+    /// This conversation as an API reference, or `None` when nothing is open.
+    ///
+    /// Everything that addresses Graph resources goes through this, so the UI
+    /// never assembles Graph paths itself.
+    pub fn as_ref(&self) -> Option<ConversationRef> {
+        match self {
+            Self::Channel {
+                team_id,
+                channel_id,
+            } => Some(ConversationRef::channel(team_id, channel_id)),
+            Self::Chat { chat_id } => Some(ConversationRef::chat(chat_id)),
+            Self::None => None,
+        }
+    }
+
     /// The id used to key unread counts and read state.
     pub fn id(&self) -> Option<&str> {
         match self {
@@ -95,19 +110,7 @@ impl ActiveConversation {
 
     /// The webhook subscription that delivers this conversation's messages.
     pub fn subscription_target(&self) -> Option<SubscriptionTarget> {
-        match self {
-            Self::Channel {
-                team_id,
-                channel_id,
-            } => Some(SubscriptionTarget::ChannelMessages {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            }),
-            Self::Chat { chat_id } => Some(SubscriptionTarget::ChatMessages {
-                chat_id: chat_id.clone(),
-            }),
-            Self::None => None,
-        }
+        self.as_ref().map(|c| c.subscription_target())
     }
 }
 
@@ -871,30 +874,14 @@ impl App {
         self.switcher_index = 0;
     }
 
-    /// Build the Graph API resource path for a message at the given index.
+    /// Graph resource path for the message at `index` in the open conversation.
     pub fn message_resource_path(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
-        let msg_id = &msg.id;
-        match &self.active {
-            ActiveConversation::Channel {
-                team_id,
-                channel_id,
-            } => {
-                if let Some(ref parent_id) = msg.reply_to_id {
-                    Some(format!(
-                        "/teams/{team_id}/channels/{channel_id}/messages/{parent_id}/replies/{msg_id}"
-                    ))
-                } else {
-                    Some(format!(
-                        "/teams/{team_id}/channels/{channel_id}/messages/{msg_id}"
-                    ))
-                }
-            }
-            ActiveConversation::Chat { chat_id } => {
-                Some(format!("/chats/{chat_id}/messages/{msg_id}"))
-            }
-            ActiveConversation::None => None,
-        }
+        Some(
+            self.active
+                .as_ref()?
+                .message_path(&msg.id, msg.reply_to_id.as_deref()),
+        )
     }
 
     /// Get the plain text content of a message at the given index.
