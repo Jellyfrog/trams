@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
 use trams_api::models::{Channel, Chat, Message, Team, User};
-use trams_api::{GraphClient, SubscriptionTarget};
+use trams_api::{ConversationRef, GraphClient, SubscriptionTarget};
 
 /// Cached image state for async loading.
 pub enum CachedImage {
@@ -84,6 +84,21 @@ pub enum ActiveConversation {
 }
 
 impl ActiveConversation {
+    /// This conversation as an API reference, or `None` when nothing is open.
+    ///
+    /// Everything that addresses Graph resources goes through this, so the UI
+    /// never assembles Graph paths itself.
+    pub fn as_ref(&self) -> Option<ConversationRef> {
+        match self {
+            Self::Channel {
+                team_id,
+                channel_id,
+            } => Some(ConversationRef::channel(team_id, channel_id)),
+            Self::Chat { chat_id } => Some(ConversationRef::chat(chat_id)),
+            Self::None => None,
+        }
+    }
+
     /// The id used to key unread counts and read state.
     pub fn id(&self) -> Option<&str> {
         match self {
@@ -95,19 +110,7 @@ impl ActiveConversation {
 
     /// The webhook subscription that delivers this conversation's messages.
     pub fn subscription_target(&self) -> Option<SubscriptionTarget> {
-        match self {
-            Self::Channel {
-                team_id,
-                channel_id,
-            } => Some(SubscriptionTarget::ChannelMessages {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            }),
-            Self::Chat { chat_id } => Some(SubscriptionTarget::ChatMessages {
-                chat_id: chat_id.clone(),
-            }),
-            Self::None => None,
-        }
+        self.as_ref().map(|c| c.subscription_target())
     }
 }
 
@@ -223,6 +226,11 @@ pub struct App {
 
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
+
+    /// Screen row (0 = first row inside the message pane's border) to the
+    /// index of the message drawn there. Rebuilt by the renderer each frame so
+    /// clicks resolve against real item heights instead of an estimate.
+    pub message_rows: Vec<Option<usize>>,
 
     /// Set whenever state changes in a way the next frame should show.
     /// The main loop only redraws when this is set (or once a second, to keep
@@ -353,6 +361,7 @@ impl App {
             unread: HashMap::new(),
             last_read: HashMap::new(),
             last_event_time: None,
+            message_rows: Vec::new(),
             dirty: true,
             event_count: 0,
             total_messages_sent: 0,
@@ -386,6 +395,27 @@ impl App {
     pub fn extend_messages(&mut self, msgs: Vec<Message>) {
         self.rendered.extend(msgs.iter().map(RenderedBody::build));
         self.messages.extend(msgs);
+    }
+
+    /// Replace the message with the same id, or insert a new one as the newest.
+    ///
+    /// Returns `false` when the message cannot be placed from its own content
+    /// alone — a reply needs the thread ordering that only a full page gives —
+    /// so the caller can fall back to refetching the conversation.
+    #[must_use]
+    pub fn upsert_message(&mut self, msg: Message) -> bool {
+        if let Some(i) = self.messages.iter().position(|m| m.id == msg.id) {
+            self.rendered[i] = RenderedBody::build(&msg);
+            self.messages[i] = msg;
+            return true;
+        }
+        if msg.reply_to_id.is_some() {
+            return false;
+        }
+        // The list is newest-first; the renderer flips it when newest_bottom.
+        self.rendered.insert(0, RenderedBody::build(&msg));
+        self.messages.insert(0, msg);
+        true
     }
 
     /// Drop the message at `index`, keeping the derived bodies aligned.
@@ -844,33 +874,25 @@ impl App {
         self.switcher_index = 0;
     }
 
-    /// Build the Graph API resource path for a message at the given index.
+    /// Graph resource path for the message at `index` in the open conversation.
     pub fn message_resource_path(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
-        let msg_id = &msg.id;
-        match &self.active {
-            ActiveConversation::Channel {
-                team_id,
-                channel_id,
-            } => {
-                if let Some(ref parent_id) = msg.reply_to_id {
-                    Some(format!(
-                        "/teams/{team_id}/channels/{channel_id}/messages/{parent_id}/replies/{msg_id}"
-                    ))
-                } else {
-                    Some(format!(
-                        "/teams/{team_id}/channels/{channel_id}/messages/{msg_id}"
-                    ))
-                }
-            }
-            ActiveConversation::Chat { chat_id } => {
-                Some(format!("/chats/{chat_id}/messages/{msg_id}"))
-            }
-            ActiveConversation::None => None,
-        }
+        Some(
+            self.active
+                .as_ref()?
+                .message_path(&msg.id, msg.reply_to_id.as_deref()),
+        )
     }
 
     /// Get the plain text content of a message at the given index.
+    /// The message's body exactly as the message pane shows it.
+    ///
+    /// Yank and edit use this so what you copy is what you saw; `message_text`
+    /// stays the raw HTML for callers that need the markup (URL extraction).
+    pub fn displayed_text(&self, index: usize) -> Option<&str> {
+        self.rendered.get(index).map(|r| r.text.as_str())
+    }
+
     pub fn message_text(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
         msg.body.as_ref().and_then(|b| b.content.clone())

@@ -24,6 +24,14 @@ struct ImageOverlay {
     visible_index: usize,
 }
 
+/// Per-render values every message item needs, so they are computed once.
+struct ItemCtx<'a> {
+    app: &'a App,
+    parents_with_replies: &'a HashSet<&'a str>,
+    inner_width: u16,
+    image_max_cols: u16,
+}
+
 pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let is_focused = app.focus == Focus::Messages || app.mode == AppMode::MessageSelect;
 
@@ -46,39 +54,98 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_style(border_style);
 
     if app.loading {
-        let loading = List::new(vec![ListItem::new(Line::from(Span::styled(
-            "Loading messages...",
-            Style::default().fg(Color::Yellow),
-        )))])
-        .block(block);
-        frame.render_widget(loading, area);
+        app.message_rows.clear();
+        frame.render_widget(
+            placeholder_list("Loading messages...", Color::Yellow, block),
+            area,
+        );
         return;
     }
 
     if app.messages.is_empty() {
-        let empty = List::new(vec![ListItem::new(Line::from(Span::styled(
-            "No messages",
-            Style::default().fg(Color::DarkGray),
-        )))])
-        .block(block);
-        frame.render_widget(empty, area);
+        app.message_rows.clear();
+        frame.render_widget(
+            placeholder_list("No messages", Color::DarkGray, block),
+            area,
+        );
         return;
     }
 
+    let inner_width = area.width.saturating_sub(2); // account for borders
+    let visible_height = area.height.saturating_sub(2) as usize;
+    let loading_more_offset = usize::from(app.loading_more);
+
+    // Build the list. Scoped so every borrow of `app` ends before we write back.
+    let Built {
+        items,
+        overlays,
+        item_heights,
+        row_owner,
+        selected_item,
+    } = build_items(app, inner_width);
+
+    let total_lines: usize = item_heights.iter().sum();
+    let (items_offset, lines_scrolled) = scroll_offsets(
+        &item_heights,
+        visible_height,
+        app.message_scroll,
+        app.newest_bottom,
+    );
+
+    app.at_oldest_message = if app.newest_bottom {
+        items_offset <= loading_more_offset
+    } else {
+        let max_offset = total_lines.saturating_sub(visible_height);
+        app.message_scroll >= max_offset && total_lines > visible_height
+    };
+
+    // Publish the exact screen-row -> message mapping so clicks land on the
+    // message actually under the cursor, whatever its height.
+    app.message_rows = visible_rows(&item_heights, &row_owner, lines_scrolled, visible_height);
+
+    let mut state = ListState::default();
+    state.select(selected_item);
+    *state.offset_mut() = items_offset;
+
+    frame.render_stateful_widget(List::new(items).block(block), area, &mut state);
+
+    render_image_overlays(
+        frame,
+        app,
+        area,
+        &overlays,
+        &item_heights,
+        lines_scrolled,
+        visible_height,
+    );
+}
+
+fn placeholder_list<'a>(text: &'a str, color: Color, block: Block<'a>) -> List<'a> {
+    List::new(vec![ListItem::new(Line::from(Span::styled(
+        text,
+        Style::default().fg(color),
+    )))])
+    .block(block)
+}
+
+/// The widget list plus the bookkeeping the caller needs after it is built.
+struct Built {
+    items: Vec<ListItem<'static>>,
+    /// Image placeholders to draw over once the list is rendered.
+    overlays: Vec<ImageOverlay>,
+    /// Rendered height of each item, in lines.
+    item_heights: Vec<usize>,
+    /// Original message index owning each item (`None` for separators/spinner).
+    row_owner: Vec<Option<usize>>,
+    /// Item index of the selected message, if any.
+    selected_item: Option<usize>,
+}
+
+fn build_items(app: &mut App, inner_width: u16) -> Built {
     let mut visible = app.visible_messages();
     if app.newest_bottom {
         visible.reverse();
     }
-
-    let inner_width = area.width.saturating_sub(2); // account for borders
-
-    // Loading-more spinner at the top (oldest end) of the message list.
-    let loading_more_offset = if app.loading_more {
-        1usize // one extra item prepended
-    } else {
-        0
-    };
-    let image_max_cols = inner_width.saturating_sub(4).max(10); // indent margin
 
     // Parents that have at least one reply — collected once instead of
     // rescanning every message for every message.
@@ -88,416 +155,476 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         .filter_map(|m| m.reply_to_id.as_deref())
         .collect();
 
-    // Build items and track image overlay positions.
+    let ctx = ItemCtx {
+        app,
+        parents_with_replies: &parents_with_replies,
+        inner_width,
+        image_max_cols: inner_width.saturating_sub(4).max(10), // indent margin
+    };
+
     let mut overlays: Vec<ImageOverlay> = Vec::new();
     let mut items: Vec<ListItem> = Vec::new();
+    let mut row_owner: Vec<Option<usize>> = Vec::new();
+    let mut selected_item = None;
 
-    // If loading more messages, insert a spinner at the top.
+    // If loading more messages, insert a spinner at the top (oldest end).
     if app.loading_more {
         items.push(ListItem::new(Line::from(Span::styled(
             "Loading older messages...",
             Style::default().fg(Color::Yellow),
         ))));
+        row_owner.push(None);
     }
 
-    // Map from visible message index to items index (accounting for date separators and spinner).
-    let mut msg_to_item: Vec<usize> = Vec::new();
     let mut prev_date: Option<chrono::NaiveDate> = None;
-    let today = Local::now().date_naive();
-    let yesterday = today - chrono::Duration::days(1);
-
-    for (vi, (orig_idx, msg, hidden_count)) in visible.iter().enumerate() {
-        // Insert date separator when the day changes.
-        if let Some(dt) = msg.created_date_time {
-            let msg_date = dt.with_timezone(&Local).date_naive();
-            if prev_date != Some(msg_date) {
-                let label = if msg_date == today {
-                    "Today".to_string()
-                } else if msg_date == yesterday {
-                    "Yesterday".to_string()
-                } else if msg_date.year() != today.year() {
-                    msg_date.format("%A, %B %-d, %Y").to_string()
-                } else {
-                    msg_date.format("%A, %B %-d").to_string()
-                };
-                let sep_width = inner_width.saturating_sub(2) as usize;
-                let pad_total = sep_width.saturating_sub(label.len() + 2);
-                let pad_left = pad_total / 2;
-                let pad_right = pad_total - pad_left;
-                let separator =
-                    format!("{} {label} {}", "─".repeat(pad_left), "─".repeat(pad_right),);
-                items.push(ListItem::new(Line::from(Span::styled(
-                    separator,
-                    Style::default().fg(Color::DarkGray),
-                ))));
-                prev_date = Some(msg_date);
-            }
+    for (orig_idx, msg, hidden_count) in visible.iter() {
+        if let Some(sep) = date_separator(msg, &mut prev_date, inner_width) {
+            items.push(sep);
+            row_owner.push(None);
         }
 
-        msg_to_item.push(items.len());
-
-        {
-            let is_reply = msg.reply_to_id.is_some();
-            let indent = if is_reply { "  " } else { "" };
-
-            let timestamp = msg
-                .created_date_time
-                .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
-                .unwrap_or_default();
-
-            let sender = msg.sender_name().unwrap_or("Unknown").to_string();
-
-            let rendered = &app.rendered[*orig_idx];
-            let content = rendered.text.as_str();
-
-            let is_selected =
-                app.mode == AppMode::MessageSelect && app.selected_message == Some(*orig_idx);
-
-            let reply_marker = if is_reply { "↳ " } else { "" };
-
-            // Collapse indicator for parent messages that have replies.
-            let collapse_indicator = if !is_reply {
-                if parents_with_replies.contains(msg.id.as_str()) {
-                    if app.collapsed_threads.contains(&msg.id) {
-                        "[▸] "
-                    } else {
-                        "[▾] "
-                    }
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            };
-
-            let is_own = app.is_own_message(msg);
-            let sender_color = if is_own {
-                Color::Green
-            } else if is_reply {
-                Color::Blue
-            } else {
-                Color::Cyan
-            };
-
-            let header_line = Line::from(vec![
-                Span::raw(indent.to_string()),
-                Span::styled(
-                    collapse_indicator.to_string(),
-                    Style::default().fg(Color::Yellow),
-                ),
-                Span::styled(
-                    format!("{reply_marker}[{timestamp}] "),
-                    Style::default().fg(Color::DarkGray),
-                ),
-                Span::styled(
-                    sender,
-                    Style::default()
-                        .fg(sender_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]);
-
-            // Show subject (topic) for channel posts that have one.
-            let subject_line = msg.subject.as_deref().and_then(|s| {
-                let s = s.trim();
-                if s.is_empty() {
-                    None
-                } else {
-                    Some(Line::from(vec![
-                        Span::raw(format!("{indent}  ")),
-                        Span::styled(
-                            s.to_string(),
-                            Style::default()
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]))
-                }
-            });
-
-            let mut lines = vec![header_line];
-            if let Some(subj) = subject_line {
-                lines.push(subj);
-            }
-
-            // Split content by newlines into separate lines.
-            let content_lines: Vec<&str> = content.split('\n').collect();
-            for (li, line_text) in content_lines.iter().enumerate() {
-                let trimmed = line_text.trim();
-                if trimmed.is_empty() {
-                    continue; // skip empty lines
-                }
-                let mut spans = vec![
-                    Span::raw(format!("{indent}  ")),
-                    Span::raw(trimmed.to_string()),
-                ];
-                // Append hidden count to the last content line.
-                if li == content_lines.len() - 1 {
-                    if let Some(count) = hidden_count {
-                        spans.push(Span::styled(
-                            format!(" (+{count} more)"),
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::ITALIC),
-                        ));
-                    }
-                }
-                lines.push(Line::from(spans));
-            }
-
-            // Render inline images/GIFs.
-            let img_srcs = &rendered.img_srcs;
-            for img_url in img_srcs {
-                if !app.enable_images {
-                    // Show a text placeholder with the filename.
-                    let name = img_url
-                        .rsplit('/')
-                        .next()
-                        .and_then(|s| s.split('?').next())
-                        .unwrap_or("image");
-                    lines.push(Line::from(vec![
-                        Span::raw(format!("{indent}  ")),
-                        Span::styled(format!("[{name}]"), Style::default().fg(Color::Magenta)),
-                    ]));
-                    continue;
-                }
-                match app.image_cache.get(img_url.as_str()) {
-                    Some(CachedImage::Ready {
-                        img_width,
-                        img_height,
-                        ..
-                    }) => {
-                        let line_offset = lines.len();
-                        let rows = if let Some(picker) = &app.image_picker {
-                            super::image::estimate_image_rows(
-                                *img_width,
-                                *img_height,
-                                image_max_cols,
-                                picker,
-                            )
-                        } else {
-                            4 // fallback
-                        };
-                        // Insert blank placeholder lines for the image.
-                        for _ in 0..rows {
-                            lines.push(Line::from(""));
-                        }
-                        overlays.push(ImageOverlay {
-                            url: img_url.clone(),
-                            line_offset,
-                            placeholder_rows: rows,
-                            visible_index: msg_to_item[vi],
-                        });
-                    }
-                    Some(CachedImage::Loading) => {
-                        lines.push(Line::from(Span::styled(
-                            format!("{indent}  [loading image...]"),
-                            Style::default().fg(Color::DarkGray),
-                        )));
-                    }
-                    Some(CachedImage::Failed) => {
-                        lines.push(Line::from(Span::styled(
-                            format!("{indent}  [image failed to load]"),
-                            Style::default().fg(Color::Red),
-                        )));
-                    }
-                    None => {
-                        lines.push(Line::from(Span::styled(
-                            format!("{indent}  [GIF]"),
-                            Style::default().fg(Color::DarkGray),
-                        )));
-                    }
-                }
-            }
-
-            // Render inline videos.
-            let video_infos = &rendered.video_infos;
-            for info in video_infos {
-                lines.push(Line::from(vec![
-                    Span::raw(format!("{indent}  ")),
-                    Span::styled(
-                        format!("[Video{}]", info),
-                        Style::default().fg(Color::Magenta),
-                    ),
-                ]));
-            }
-
-            // Render attachments if present.
-            for att in &msg.attachments {
-                let is_card = att
-                    .content_type
-                    .as_deref()
-                    .is_some_and(|ct| ct.contains("card"));
-                if is_card {
-                    let label = extract_card_title(att);
-                    lines.push(Line::from(vec![
-                        Span::raw(format!("{indent}  ")),
-                        Span::styled(format!("[CARD {label}]"), Style::default().fg(Color::Cyan)),
-                    ]));
-                } else if let Some(ref name) = att.name {
-                    lines.push(Line::from(vec![
-                        Span::raw(format!("{indent}  ")),
-                        Span::styled(format!("[@ {name}]"), Style::default().fg(Color::Magenta)),
-                    ]));
-                }
-            }
-
-            // Render reactions if present.
-            if !msg.reactions.is_empty() {
-                let mut counts: HashMap<&str, usize> = HashMap::new();
-                for r in &msg.reactions {
-                    if let Some(ref rt) = r.reaction_type {
-                        *counts.entry(rt.as_str()).or_insert(0) += 1;
-                    }
-                }
-                if !counts.is_empty() {
-                    let mut reaction_spans = vec![Span::raw(format!("{indent}  "))];
-                    for (emoji, api_type) in &REACTION_TYPES {
-                        // The API may return either the type name ("like") or
-                        // the emoji character ("👍") as reaction_type.
-                        let count = counts
-                            .get(api_type)
-                            .or_else(|| counts.get(emoji))
-                            .copied()
-                            .unwrap_or(0);
-                        if count > 0 {
-                            reaction_spans.push(Span::styled(
-                                format!("{emoji} {count}  "),
-                                Style::default().fg(Color::Yellow),
-                            ));
-                        }
-                    }
-                    lines.push(Line::from(reaction_spans));
-                }
-            }
-
-            // Highlight the reply target message when composing a reply.
-            // Only the parent of a thread is highlighted.
-            let is_reply_target = app.mode == AppMode::Input
-                && msg.reply_to_id.is_none()
-                && app.reply_context.as_ref().is_some_and(|ctx| {
-                    ctx.message_id == msg.id || msg.reply_to_id.as_deref() == Some(&ctx.message_id)
-                });
-
-            let mut style = Style::default();
-            if is_selected {
-                style = style.bg(Color::DarkGray);
-            } else if is_reply_target {
-                style = style.bg(Color::Rgb(40, 40, 60));
-            }
-
-            let lines = wrap_lines(lines, inner_width as usize);
-            items.push(ListItem::new(lines).style(style));
+        let item_index = items.len();
+        if app.selected_message == Some(*orig_idx) {
+            selected_item = Some(item_index);
         }
+        items.push(message_item(
+            &ctx,
+            msg,
+            *orig_idx,
+            *hidden_count,
+            item_index,
+            &mut overlays,
+        ));
+        row_owner.push(Some(*orig_idx));
     }
 
-    // Compute heights of each item (number of lines).
     let item_heights: Vec<usize> = items.iter().map(|item| item.height()).collect();
-
-    let visible_height = area.height.saturating_sub(2) as usize;
-    let total_lines: usize = item_heights.iter().sum();
-
-    // Convert to item-based offset for the List widget.
-    // Track the total height of items before the first visible item for overlay positioning.
-    let (items_offset, lines_scrolled) = if total_lines > visible_height {
-        if app.newest_bottom {
-            // Compute from the bottom to ensure newest messages are never clipped.
-            // Accumulate item heights in reverse until we fill the viewport plus
-            // the scroll offset (which represents lines scrolled toward older messages).
-            let target = visible_height + app.message_scroll;
-            let mut acc = 0usize;
-            let mut idx = item_heights.len();
-            for &h in item_heights.iter().rev() {
-                if acc + h > target {
-                    break;
-                }
-                idx -= 1;
-                acc += h;
-            }
-            (idx, total_lines - acc)
-        } else {
-            let max_offset = total_lines.saturating_sub(visible_height);
-            let offset = max_offset.min(app.message_scroll);
-            let mut io = 0;
-            let mut ls = 0;
-            for &h in &item_heights {
-                if ls + h > offset {
-                    break;
-                }
-                ls += h;
-                io += 1;
-            }
-            (io, ls)
-        }
-    } else {
-        (0, 0)
-    };
-
-    // Precompute at_oldest before dropping `visible`.
-    let at_oldest = if app.newest_bottom {
-        items_offset <= loading_more_offset
-    } else {
-        let max_offset = total_lines.saturating_sub(visible_height);
-        app.message_scroll >= max_offset && total_lines > visible_height
-    };
-
-    // Map selected_message (original index) to items index for the list state.
-    let mut state = ListState::default();
-    if let Some(selected) = app.selected_message {
-        if let Some(vi) = visible.iter().position(|(orig, _, _)| *orig == selected) {
-            state.select(Some(msg_to_item[vi]));
-        }
-    }
     drop(visible);
 
-    // Set the flag now that `visible` is no longer borrowed.
-    app.at_oldest_message = at_oldest;
+    Built {
+        items,
+        overlays,
+        item_heights,
+        row_owner,
+        selected_item,
+    }
+}
 
-    let list = List::new(items).block(block);
+/// Separator item for the first message of a new day, if `msg` starts one.
+fn date_separator(
+    msg: &Message,
+    prev_date: &mut Option<chrono::NaiveDate>,
+    inner_width: u16,
+) -> Option<ListItem<'static>> {
+    let dt = msg.created_date_time?;
+    let msg_date = dt.with_timezone(&Local).date_naive();
+    if *prev_date == Some(msg_date) {
+        return None;
+    }
+    *prev_date = Some(msg_date);
 
-    *state.offset_mut() = items_offset;
+    let today = Local::now().date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+    let label = if msg_date == today {
+        "Today".to_string()
+    } else if msg_date == yesterday {
+        "Yesterday".to_string()
+    } else if msg_date.year() != today.year() {
+        msg_date.format("%A, %B %-d, %Y").to_string()
+    } else {
+        msg_date.format("%A, %B %-d").to_string()
+    };
 
-    frame.render_stateful_widget(list, area, &mut state);
+    let sep_width = inner_width.saturating_sub(2) as usize;
+    let pad_total = sep_width.saturating_sub(label.len() + 2);
+    let pad_left = pad_total / 2;
+    let pad_right = pad_total - pad_left;
+    let separator = format!("{} {label} {}", "─".repeat(pad_left), "─".repeat(pad_right));
+    Some(ListItem::new(Line::from(Span::styled(
+        separator,
+        Style::default().fg(Color::DarkGray),
+    ))))
+}
 
-    // Overlay pass: render images at their placeholder positions.
-    if !overlays.is_empty() {
-        let inner = Rect::new(
-            area.x + 1,
-            area.y + 1,
-            area.width.saturating_sub(2),
-            area.height.saturating_sub(2),
-        );
+/// Build the list item for a single message, recording any image placeholders.
+fn message_item(
+    ctx: &ItemCtx<'_>,
+    msg: &Message,
+    orig_idx: usize,
+    hidden_count: Option<usize>,
+    item_index: usize,
+    overlays: &mut Vec<ImageOverlay>,
+) -> ListItem<'static> {
+    let app = ctx.app;
+    let is_reply = msg.reply_to_id.is_some();
+    let indent = if is_reply { "  " } else { "" };
 
-        for overlay in &overlays {
-            // Compute the Y offset of this item's placeholder within the list.
-            // Sum the heights of all items before this one.
-            let lines_before_item: usize = item_heights[..overlay.visible_index].iter().sum();
-            let abs_line_offset = lines_before_item + overlay.line_offset;
+    let timestamp = msg
+        .created_date_time
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default();
 
-            // Apply scroll offset (use actual lines scrolled, not the line-based offset).
-            if abs_line_offset < lines_scrolled {
-                continue; // scrolled past
+    let sender = msg.sender_name().unwrap_or("Unknown").to_string();
+    let rendered = &app.rendered[orig_idx];
+    let content = rendered.text.as_str();
+
+    let is_selected = app.mode == AppMode::MessageSelect && app.selected_message == Some(orig_idx);
+    let reply_marker = if is_reply { "↳ " } else { "" };
+
+    // Collapse indicator for parent messages that have replies.
+    let collapse_indicator = if !is_reply && ctx.parents_with_replies.contains(msg.id.as_str()) {
+        if app.collapsed_threads.contains(&msg.id) {
+            "[▸] "
+        } else {
+            "[▾] "
+        }
+    } else {
+        ""
+    };
+
+    let sender_color = if app.is_own_message(msg) {
+        Color::Green
+    } else if is_reply {
+        Color::Blue
+    } else {
+        Color::Cyan
+    };
+
+    let mut lines = vec![Line::from(vec![
+        Span::raw(indent.to_string()),
+        Span::styled(
+            collapse_indicator.to_string(),
+            Style::default().fg(Color::Yellow),
+        ),
+        Span::styled(
+            format!("{reply_marker}[{timestamp}] "),
+            Style::default().fg(Color::DarkGray),
+        ),
+        Span::styled(
+            sender,
+            Style::default()
+                .fg(sender_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])];
+
+    // Show subject (topic) for channel posts that have one.
+    if let Some(subject) = msg
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(Line::from(vec![
+            Span::raw(format!("{indent}  ")),
+            Span::styled(
+                subject.to_string(),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
+
+    // Split content by newlines into separate lines.
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    for (li, line_text) in content_lines.iter().enumerate() {
+        let trimmed = line_text.trim();
+        if trimmed.is_empty() {
+            continue; // skip empty lines
+        }
+        let mut spans = vec![
+            Span::raw(format!("{indent}  ")),
+            Span::raw(trimmed.to_string()),
+        ];
+        // Append hidden count to the last content line.
+        if li == content_lines.len() - 1 {
+            if let Some(count) = hidden_count {
+                spans.push(Span::styled(
+                    format!(" (+{count} more)"),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::ITALIC),
+                ));
             }
-            let screen_y = abs_line_offset - lines_scrolled;
-            if screen_y >= visible_height {
-                continue; // below visible area
+        }
+        lines.push(Line::from(spans));
+    }
+
+    push_images(ctx, rendered, indent, item_index, &mut lines, overlays);
+
+    // Render inline videos.
+    for info in &rendered.video_infos {
+        lines.push(Line::from(vec![
+            Span::raw(format!("{indent}  ")),
+            Span::styled(
+                format!("[Video{info}]"),
+                Style::default().fg(Color::Magenta),
+            ),
+        ]));
+    }
+
+    // Render attachments if present.
+    for att in &msg.attachments {
+        let is_card = att
+            .content_type
+            .as_deref()
+            .is_some_and(|ct| ct.contains("card"));
+        if is_card {
+            let label = extract_card_title(att);
+            lines.push(Line::from(vec![
+                Span::raw(format!("{indent}  ")),
+                Span::styled(format!("[CARD {label}]"), Style::default().fg(Color::Cyan)),
+            ]));
+        } else if let Some(ref name) = att.name {
+            lines.push(Line::from(vec![
+                Span::raw(format!("{indent}  ")),
+                Span::styled(format!("[@ {name}]"), Style::default().fg(Color::Magenta)),
+            ]));
+        }
+    }
+
+    if let Some(reactions) = reaction_line(msg, indent) {
+        lines.push(reactions);
+    }
+
+    // Highlight the reply target message when composing a reply.
+    // Only the parent of a thread is highlighted.
+    let is_reply_target = app.mode == AppMode::Input
+        && msg.reply_to_id.is_none()
+        && app.reply_context.as_ref().is_some_and(|ctx| {
+            ctx.message_id == msg.id || msg.reply_to_id.as_deref() == Some(&ctx.message_id)
+        });
+
+    let mut style = Style::default();
+    if is_selected {
+        style = style.bg(Color::DarkGray);
+    } else if is_reply_target {
+        style = style.bg(Color::Rgb(40, 40, 60));
+    }
+
+    ListItem::new(wrap_lines(lines, ctx.inner_width as usize)).style(style)
+}
+
+/// Append inline image lines, reserving placeholder rows for images we can draw.
+fn push_images(
+    ctx: &ItemCtx<'_>,
+    rendered: &crate::app::RenderedBody,
+    indent: &str,
+    item_index: usize,
+    lines: &mut Vec<Line<'static>>,
+    overlays: &mut Vec<ImageOverlay>,
+) {
+    let app = ctx.app;
+    for img_url in &rendered.img_srcs {
+        if !app.enable_images {
+            // Show a text placeholder with the filename.
+            let name = img_url
+                .rsplit('/')
+                .next()
+                .and_then(|s| s.split('?').next())
+                .unwrap_or("image");
+            lines.push(Line::from(vec![
+                Span::raw(format!("{indent}  ")),
+                Span::styled(format!("[{name}]"), Style::default().fg(Color::Magenta)),
+            ]));
+            continue;
+        }
+        match app.image_cache.get(img_url.as_str()) {
+            Some(CachedImage::Ready {
+                img_width,
+                img_height,
+                ..
+            }) => {
+                let line_offset = lines.len();
+                let rows = if let Some(picker) = &app.image_picker {
+                    super::image::estimate_image_rows(
+                        *img_width,
+                        *img_height,
+                        ctx.image_max_cols,
+                        picker,
+                    )
+                } else {
+                    4 // fallback
+                };
+                // Insert blank placeholder lines for the image.
+                for _ in 0..rows {
+                    lines.push(Line::from(""));
+                }
+                overlays.push(ImageOverlay {
+                    url: img_url.clone(),
+                    line_offset,
+                    placeholder_rows: rows,
+                    visible_index: item_index,
+                });
             }
+            Some(CachedImage::Loading) => lines.push(Line::from(Span::styled(
+                format!("{indent}  [loading image...]"),
+                Style::default().fg(Color::DarkGray),
+            ))),
+            Some(CachedImage::Failed) => lines.push(Line::from(Span::styled(
+                format!("{indent}  [image failed to load]"),
+                Style::default().fg(Color::Red),
+            ))),
+            None => lines.push(Line::from(Span::styled(
+                format!("{indent}  [GIF]"),
+                Style::default().fg(Color::DarkGray),
+            ))),
+        }
+    }
+}
 
-            let img_y = inner.y + screen_y as u16;
-            let available_h = inner.bottom().saturating_sub(img_y);
-            let img_h = overlay.placeholder_rows.min(available_h);
+/// One line summarising a message's reactions, if it has any.
+fn reaction_line(msg: &Message, indent: &str) -> Option<Line<'static>> {
+    if msg.reactions.is_empty() {
+        return None;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for r in &msg.reactions {
+        if let Some(ref rt) = r.reaction_type {
+            *counts.entry(rt.as_str()).or_insert(0) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
 
-            if img_h == 0 {
-                continue;
+    let mut spans = vec![Span::raw(format!("{indent}  "))];
+    for (emoji, api_type) in &REACTION_TYPES {
+        // The API may return either the type name ("like") or
+        // the emoji character ("👍") as reaction_type.
+        let count = counts
+            .get(api_type)
+            .or_else(|| counts.get(emoji))
+            .copied()
+            .unwrap_or(0);
+        if count > 0 {
+            spans.push(Span::styled(
+                format!("{emoji} {count}  "),
+                Style::default().fg(Color::Yellow),
+            ));
+        }
+    }
+    Some(Line::from(spans))
+}
+
+/// Where the viewport starts, as an item index and the number of lines above it.
+///
+/// Pure arithmetic over the item heights, so it can be tested on its own.
+fn scroll_offsets(
+    item_heights: &[usize],
+    visible_height: usize,
+    scroll: usize,
+    newest_bottom: bool,
+) -> (usize, usize) {
+    let total_lines: usize = item_heights.iter().sum();
+    if total_lines <= visible_height {
+        return (0, 0);
+    }
+
+    if newest_bottom {
+        // Compute from the bottom to ensure newest messages are never clipped.
+        // Accumulate item heights in reverse until we fill the viewport plus
+        // the scroll offset (which represents lines scrolled toward older messages).
+        let target = visible_height + scroll;
+        let mut acc = 0usize;
+        let mut idx = item_heights.len();
+        for &h in item_heights.iter().rev() {
+            if acc + h > target {
+                break;
             }
-
-            let img_area = Rect::new(inner.x, img_y, inner.width, img_h);
-
-            if let Some(CachedImage::Ready { protocol, .. }) = app.image_cache.get_mut(&overlay.url)
-            {
-                let image_widget: StatefulImage<StatefulProtocol> = StatefulImage::default();
-                frame.render_stateful_widget(image_widget, img_area, protocol.as_mut());
+            idx -= 1;
+            acc += h;
+        }
+        (idx, total_lines - acc)
+    } else {
+        let max_offset = total_lines.saturating_sub(visible_height);
+        let offset = max_offset.min(scroll);
+        let mut items_offset = 0;
+        let mut lines = 0;
+        for &h in item_heights {
+            if lines + h > offset {
+                break;
             }
+            lines += h;
+            items_offset += 1;
+        }
+        (items_offset, lines)
+    }
+}
+
+/// Map each visible screen row to the message index drawn on it.
+///
+/// Row 0 is the first row inside the pane's border. Rows covered by a date
+/// separator or the loading spinner map to `None`.
+fn visible_rows(
+    item_heights: &[usize],
+    row_owner: &[Option<usize>],
+    lines_scrolled: usize,
+    visible_height: usize,
+) -> Vec<Option<usize>> {
+    let mut rows = vec![None; visible_height];
+    let mut abs_line = 0usize;
+    for (item, &height) in item_heights.iter().enumerate() {
+        for _ in 0..height {
+            if abs_line >= lines_scrolled {
+                let screen_row = abs_line - lines_scrolled;
+                if screen_row >= visible_height {
+                    return rows;
+                }
+                rows[screen_row] = row_owner.get(item).copied().flatten();
+            }
+            abs_line += 1;
+        }
+    }
+    rows
+}
+
+/// Draw cached images over the placeholder rows reserved for them.
+fn render_image_overlays(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    overlays: &[ImageOverlay],
+    item_heights: &[usize],
+    lines_scrolled: usize,
+    visible_height: usize,
+) {
+    if overlays.is_empty() {
+        return;
+    }
+    let inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+
+    for overlay in overlays {
+        // Sum the heights of all items before this one to find its first line.
+        let lines_before_item: usize = item_heights[..overlay.visible_index].iter().sum();
+        let abs_line_offset = lines_before_item + overlay.line_offset;
+
+        // Apply scroll offset (use actual lines scrolled, not the line-based offset).
+        if abs_line_offset < lines_scrolled {
+            continue; // scrolled past
+        }
+        let screen_y = abs_line_offset - lines_scrolled;
+        if screen_y >= visible_height {
+            continue; // below visible area
+        }
+
+        let img_y = inner.y + screen_y as u16;
+        let available_h = inner.bottom().saturating_sub(img_y);
+        let img_h = overlay.placeholder_rows.min(available_h);
+        if img_h == 0 {
+            continue;
+        }
+
+        let img_area = Rect::new(inner.x, img_y, inner.width, img_h);
+        if let Some(CachedImage::Ready { protocol, .. }) = app.image_cache.get_mut(&overlay.url) {
+            let image_widget: StatefulImage<StatefulProtocol> = StatefulImage::default();
+            frame.render_stateful_widget(image_widget, img_area, protocol.as_mut());
         }
     }
 }
@@ -582,7 +709,7 @@ fn wrap_lines(lines: Vec<Line<'_>>, max_width: usize) -> Vec<Line<'_>> {
     out
 }
 
-use trams_api::models::Attachment;
+use trams_api::models::{Attachment, Message};
 
 /// Extract a display title from a card attachment's JSON content.
 fn extract_card_title(att: &Attachment) -> String {
@@ -619,4 +746,67 @@ fn extract_card_title(att: &Attachment) -> String {
         .next()
         .unwrap_or("card")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scroll_offsets, visible_rows};
+
+    #[test]
+    fn no_scroll_when_content_fits() {
+        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 0, true), (0, 0));
+        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 5, false), (0, 0));
+    }
+
+    #[test]
+    fn newest_bottom_anchors_to_the_last_line() {
+        // 4 items of 3 lines = 12 lines in a 6-line viewport: the last two fit.
+        let heights = [3, 3, 3, 3];
+        assert_eq!(scroll_offsets(&heights, 6, 0, true), (2, 6));
+        // Scrolling back by one item's worth reveals the item above it.
+        assert_eq!(scroll_offsets(&heights, 6, 3, true), (1, 3));
+    }
+
+    #[test]
+    fn oldest_first_advances_by_whole_items() {
+        let heights = [3, 3, 3, 3];
+        assert_eq!(scroll_offsets(&heights, 6, 0, false), (0, 0));
+        assert_eq!(scroll_offsets(&heights, 6, 3, false), (1, 3));
+        // Scroll past the end clamps to the last full screen.
+        assert_eq!(scroll_offsets(&heights, 6, 99, false), (2, 6));
+    }
+
+    #[test]
+    fn rows_map_to_the_message_drawn_on_them() {
+        // A separator (None) then two messages of differing height.
+        let heights = [1, 2, 4];
+        let owner = [None, Some(7), Some(9)];
+        let rows = visible_rows(&heights, &owner, 0, 7);
+        assert_eq!(
+            rows,
+            vec![
+                None,    // separator
+                Some(7), // first message, line 1
+                Some(7), // first message, line 2
+                Some(9), // second message, lines 1-4
+                Some(9),
+                Some(9),
+                Some(9),
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_account_for_scrolled_lines() {
+        let heights = [1, 2, 4];
+        let owner = [None, Some(7), Some(9)];
+        // Three lines scrolled off the top: the tall message starts at row 0.
+        assert_eq!(visible_rows(&heights, &owner, 3, 4), vec![Some(9); 4]);
+    }
+
+    #[test]
+    fn rows_are_padded_when_content_is_short() {
+        let rows = visible_rows(&[2], &[Some(1)], 0, 5);
+        assert_eq!(rows, vec![Some(1), Some(1), None, None, None]);
+    }
 }

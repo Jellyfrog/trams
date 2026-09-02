@@ -27,10 +27,6 @@ pub fn strip_tags(input: &str) -> String {
 }
 
 /// Render a message body as plain text: tags dropped, entities decoded.
-pub fn to_plain_text(input: &str) -> String {
-    decode_entities(&strip_tags(input))
-}
-
 /// The bodies of each opening `<name ...>` tag in `html`, without the angle brackets.
 pub fn tags<'a>(html: &'a str, name: &str) -> Vec<&'a str> {
     let needle = format!("<{name} ");
@@ -75,12 +71,11 @@ pub fn video_srcs(html: &str) -> Vec<String> {
     tag_srcs(html, "video")
 }
 
-/// Convert a Graph HTML message body to the text the message pane shows.
+/// Convert a Graph HTML message body to the text Trams shows for it.
 ///
-/// Richer than [`to_plain_text`]: keeps line structure (`<br>`, `<p>`, `</div>`),
-/// turns `<li>` into bullets, and recovers `alt` text so emoji survive.
-/// Naive HTML tag stripping for message display.
-/// Extracts `alt` attributes from tags (e.g. emoji) so their text is preserved.
+/// Keeps line structure (`<br>`, `<p>`, `</div>`), turns `<li>` into bullets,
+/// and recovers `alt` attributes so emoji survive. This is the single
+/// conversion the app uses, so what is displayed, yanked and edited all agree.
 pub fn to_display_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -113,7 +108,9 @@ pub fn to_display_text(input: &str) -> String {
         }
     }
 
-    decode_entities(&out)
+    // Block tags leave leading/trailing breaks that the pane skips as blank
+    // lines; trim them so yanked and edited text matches what was displayed.
+    decode_entities(out.trim())
 }
 
 /// Human-readable duration labels for the `<video>` tags in a message body.
@@ -156,4 +153,52 @@ fn format_iso_duration(iso: &str) -> Option<String> {
         }
     }
     Some(format!("{}:{:02}", minutes, seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_entities, img_srcs, strip_tags, to_display_text, video_infos};
+
+    #[test]
+    fn display_text_keeps_line_structure() {
+        assert_eq!(to_display_text("<p>one</p><p>two</p>"), "one\ntwo");
+        assert_eq!(to_display_text("a<br>b"), "a\nb");
+        assert_eq!(to_display_text("<ul><li>one<li>two</ul>"), "• one\n• two");
+    }
+
+    #[test]
+    fn display_text_recovers_alt_attributes() {
+        // Teams renders custom emoji as images; the alt text is the emoji itself.
+        assert_eq!(
+            to_display_text(r#"nice <img alt="👍" src="x.png"> job"#),
+            "nice 👍 job"
+        );
+    }
+
+    #[test]
+    fn display_text_decodes_entities() {
+        assert_eq!(to_display_text("a &amp; b &lt;c&gt;"), "a & b <c>");
+        assert_eq!(decode_entities("&quot;hi&quot;&nbsp;there"), "\"hi\" there");
+    }
+
+    #[test]
+    fn display_text_is_what_yank_and_edit_copy() {
+        // The whole point of having one converter: a multi-line message keeps
+        // its breaks instead of collapsing, which is what the pane shows.
+        let html = "<div>first line</div><div>second line</div>";
+        let shown = to_display_text(html);
+        assert_eq!(shown, "first line\nsecond line");
+        // Plain tag stripping would have lost the break entirely.
+        assert_eq!(strip_tags(html), "first linesecond line");
+    }
+
+    #[test]
+    fn extracts_image_and_video_sources() {
+        let html = r#"<img src="https://a/one.png"><img src="https://a/two.gif">"#;
+        assert_eq!(img_srcs(html), ["https://a/one.png", "https://a/two.gif"]);
+        assert_eq!(
+            video_infos(r#"<video data-duration="PT33S" src="v.mp4">"#),
+            [" 0:33"]
+        );
+    }
 }
