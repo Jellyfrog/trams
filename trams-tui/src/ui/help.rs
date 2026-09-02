@@ -3,13 +3,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{App, AppMode};
-
-pub fn render(frame: &mut Frame, app: &App) {
-    if app.mode != AppMode::Help {
-        return;
-    }
-
+pub fn render(frame: &mut Frame) {
     let area = frame.area();
 
     let popup_area = super::layout::centered_popup(area, 48, 42);

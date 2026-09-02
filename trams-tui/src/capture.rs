@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use serde::{Deserialize, Serialize};
-use trams_api::models::{Channel, Chat, Message, Team, User};
+use trams_api::models::{Channel, Chat, Message, Team, User, UserIdentity};
 
 use crate::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
 
@@ -82,7 +82,7 @@ impl CapturedState {
         app.rebuild_sidebar();
 
         if let Some(conv) = self.conversations.get(conversation_idx) {
-            app.messages = conv.messages.clone();
+            app.set_messages(conv.messages.clone());
             if let Some(active) = conv.to_conversation() {
                 app.active = active;
             }
@@ -174,6 +174,21 @@ impl Anonymizer {
         }
     }
 
+    /// Scrub a user identity in place, returning its new display name if it had one.
+    ///
+    /// The single place the user id/name mapping is applied, so every identity
+    /// in a fixture scrambles consistently.
+    fn anonymize_identity(&mut self, user: &mut UserIdentity) -> Option<String> {
+        if let Some(ref id) = user.id {
+            user.id = Some(self.id("user", id));
+        }
+        let anon = user.display_name.as_ref().map(|n| self.name("User", n));
+        if let Some(ref name) = anon {
+            user.display_name = Some(name.clone());
+        }
+        anon
+    }
+
     fn anonymize_message(&mut self, msg: &mut Message, msg_counter: &mut usize) {
         msg.id = self.id("msg", &msg.id);
         if let Some(ref id) = msg.reply_to_id {
@@ -182,12 +197,7 @@ impl Anonymizer {
 
         if let Some(ref mut from) = msg.from {
             if let Some(ref mut user) = from.user {
-                if let Some(ref id) = user.id {
-                    user.id = Some(self.id("user", id));
-                }
-                if let Some(ref name) = user.display_name {
-                    user.display_name = Some(self.name("User", name));
-                }
+                self.anonymize_identity(user);
             }
             if let Some(ref mut app) = from.application {
                 if let Some(ref id) = app.id {
@@ -211,12 +221,7 @@ impl Anonymizer {
         for mention in &mut msg.mentions {
             if let Some(ref mut entity) = mention.mentioned {
                 if let Some(ref mut user) = entity.user {
-                    if let Some(ref id) = user.id {
-                        user.id = Some(self.id("user", id));
-                    }
-                    if let Some(ref name) = user.display_name {
-                        let anon = self.name("User", name);
-                        user.display_name = Some(anon.clone());
+                    if let Some(anon) = self.anonymize_identity(user) {
                         mention.mention_text = Some(anon);
                     }
                 }
@@ -236,12 +241,7 @@ impl Anonymizer {
         for reaction in &mut msg.reactions {
             if let Some(ref mut identity_set) = reaction.user {
                 if let Some(ref mut user) = identity_set.user {
-                    if let Some(ref id) = user.id {
-                        user.id = Some(self.id("user", id));
-                    }
-                    if let Some(ref name) = user.display_name {
-                        user.display_name = Some(self.name("User", name));
-                    }
+                    self.anonymize_identity(user);
                 }
             }
         }

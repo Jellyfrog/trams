@@ -3,13 +3,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{App, AppMode, PRESENCE_TYPES};
+use crate::app::{App, PRESENCE_TYPES};
 
 pub fn render(frame: &mut Frame, app: &App) {
-    if app.mode != AppMode::PresencePicker {
-        return;
-    }
-
     let area = frame.area();
 
     let popup_area = super::layout::centered_popup(area, 34, PRESENCE_TYPES.len() as u16 + 4);

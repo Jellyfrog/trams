@@ -1,6 +1,6 @@
 use crate::client::GraphClient;
 use crate::error::Result;
-use crate::models::{Chat, ChatMember};
+use crate::models::Chat;
 
 /// Chat operations (1:1 and group chats).
 impl GraphClient {
@@ -9,11 +9,5 @@ impl GraphClient {
         let mut chats: Vec<Chat> = self.get_all_pages("/me/chats?$expand=members").await?;
         chats.sort_by_key(|c| std::cmp::Reverse(c.last_updated_date_time));
         Ok(chats)
-    }
-
-    /// List members of a specific chat.
-    pub async fn list_chat_members(&self, chat_id: &str) -> Result<Vec<ChatMember>> {
-        self.get_all_pages(&format!("/chats/{chat_id}/members"))
-            .await
     }
 }

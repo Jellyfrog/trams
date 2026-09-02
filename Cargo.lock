@@ -4035,7 +4035,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -4054,7 +4053,6 @@ dependencies = [
  "ratatui-image",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "toml",
  "tracing",

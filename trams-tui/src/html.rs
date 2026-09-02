@@ -74,3 +74,86 @@ pub fn img_srcs(html: &str) -> Vec<String> {
 pub fn video_srcs(html: &str) -> Vec<String> {
     tag_srcs(html, "video")
 }
+
+/// Convert a Graph HTML message body to the text the message pane shows.
+///
+/// Richer than [`to_plain_text`]: keeps line structure (`<br>`, `<p>`, `</div>`),
+/// turns `<li>` into bullets, and recovers `alt` text so emoji survive.
+/// Naive HTML tag stripping for message display.
+/// Extracts `alt` attributes from tags (e.g. emoji) so their text is preserved.
+pub fn to_display_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            // Collect the entire tag content.
+            let mut tag = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                tag.push(tc);
+            }
+            let tag_lower = tag.to_lowercase();
+            let tag_name = tag_lower.split_whitespace().next().unwrap_or("");
+            // Convert block-level tags to text equivalents.
+            match tag_name {
+                "br" | "br/" => out.push('\n'),
+                "li" => out.push_str("\n• "),
+                "p" | "/p" | "/div" | "/ul" | "/ol" if !out.ends_with('\n') => out.push('\n'),
+                _ => {}
+            }
+            // Extract alt="..." if present (e.g. emoji).
+            if let Some(alt) = attr_value(&tag, "alt") {
+                out.push_str(alt);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+
+    decode_entities(&out)
+}
+
+/// Human-readable duration labels for the `<video>` tags in a message body.
+/// Extract video info strings from `<video>` tags (duration if available).
+pub fn video_infos(html: &str) -> Vec<String> {
+    tags(html, "video")
+        .into_iter()
+        .map(|tag| {
+            // data-duration="PT33S" -> " 0:33"
+            attr_value(tag, "data-duration")
+                .and_then(format_iso_duration)
+                .map(|formatted| format!(" {formatted}"))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Format an ISO 8601 duration like "PT33S" or "PT1M5S" into "0:33" or "1:05".
+fn format_iso_duration(iso: &str) -> Option<String> {
+    let s = iso.strip_prefix("PT")?;
+    let mut minutes: u64 = 0;
+    let mut seconds: u64 = 0;
+    let mut num = String::new();
+    for c in s.chars() {
+        match c {
+            '0'..='9' => num.push(c),
+            'H' => {
+                minutes += num.parse::<u64>().unwrap_or(0) * 60;
+                num.clear();
+            }
+            'M' => {
+                minutes += num.parse::<u64>().unwrap_or(0);
+                num.clear();
+            }
+            'S' => {
+                seconds = num.parse::<u64>().unwrap_or(0);
+                num.clear();
+            }
+            _ => {}
+        }
+    }
+    Some(format!("{}:{:02}", minutes, seconds))
+}

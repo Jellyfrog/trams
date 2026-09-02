@@ -34,6 +34,39 @@ fn make_message(id: &str, sender_name: &str, body_text: &str, timestamp: &str) -
     }
 }
 
+/// Build a `CapturedTeamNode` with a single channel.
+fn make_team(team_id: &str, team_name: &str, chan_id: &str, chan_name: &str) -> CapturedTeamNode {
+    CapturedTeamNode {
+        team: Team {
+            id: team_id.to_string(),
+            display_name: Some(team_name.to_string()),
+            description: None,
+        },
+        channels: vec![Channel {
+            id: chan_id.to_string(),
+            display_name: Some(chan_name.to_string()),
+            description: None,
+            membership_type: None,
+            team_id: String::new(),
+        }],
+    }
+}
+
+/// Build a `CapturedConversation` for a channel.
+fn make_channel_conv(
+    team_id: &str,
+    chan_id: &str,
+    name: &str,
+    messages: Vec<Message>,
+) -> CapturedConversation {
+    CapturedConversation {
+        kind: "channel".to_string(),
+        id: format!("{team_id}:{chan_id}"),
+        name: name.to_string(),
+        messages,
+    }
+}
+
 /// Build a minimal `CapturedState` with a default user.
 fn make_state(
     teams: Vec<CapturedTeamNode>,
@@ -82,32 +115,14 @@ fn render_smoke_empty() {
 
 #[test]
 fn render_smoke_with_messages() {
-    let team = CapturedTeamNode {
-        team: Team {
-            id: "team-1".to_string(),
-            display_name: Some("Engineering".to_string()),
-            description: None,
-        },
-        channels: vec![Channel {
-            id: "ch-1".to_string(),
-            display_name: Some("General".to_string()),
-            description: None,
-            membership_type: None,
-            team_id: String::new(),
-        }],
-    };
+    let team = make_team("team-1", "Engineering", "ch-1", "General");
 
     let messages = vec![
         make_message("m1", "Alice", "Hello everyone!", "2025-01-15T10:00:00Z"),
         make_message("m2", "Bob", "Hey Alice!", "2025-01-15T10:01:00Z"),
     ];
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "team-1:ch-1".to_string(),
-        name: "General".to_string(),
-        messages,
-    };
+    let conv = make_channel_conv("team-1", "ch-1", "General", messages);
 
     let state = make_state(vec![team], vec![], vec![conv]);
     let lines = render_to_text(state, 80, 24, 0);
@@ -130,34 +145,8 @@ fn render_smoke_with_messages() {
 #[test]
 fn render_sidebar_teams_and_chats() {
     let teams = vec![
-        CapturedTeamNode {
-            team: Team {
-                id: "t1".to_string(),
-                display_name: Some("Backend".to_string()),
-                description: None,
-            },
-            channels: vec![Channel {
-                id: "c1".to_string(),
-                display_name: Some("api-dev".to_string()),
-                description: None,
-                membership_type: None,
-                team_id: String::new(),
-            }],
-        },
-        CapturedTeamNode {
-            team: Team {
-                id: "t2".to_string(),
-                display_name: Some("Frontend".to_string()),
-                description: None,
-            },
-            channels: vec![Channel {
-                id: "c2".to_string(),
-                display_name: Some("react-ui".to_string()),
-                description: None,
-                membership_type: None,
-                team_id: String::new(),
-            }],
-        },
+        make_team("t1", "Backend", "c1", "api-dev"),
+        make_team("t2", "Frontend", "c2", "react-ui"),
     ];
 
     let chats = vec![
@@ -203,20 +192,7 @@ fn render_sidebar_teams_and_chats() {
 
 #[test]
 fn render_message_with_reactions() {
-    let team = CapturedTeamNode {
-        team: Team {
-            id: "t1".to_string(),
-            display_name: Some("Team".to_string()),
-            description: None,
-        },
-        channels: vec![Channel {
-            id: "c1".to_string(),
-            display_name: Some("General".to_string()),
-            description: None,
-            membership_type: None,
-            team_id: String::new(),
-        }],
-    };
+    let team = make_team("t1", "Team", "c1", "General");
 
     let mut msg = make_message("m1", "Carol", "Great work!", "2025-01-15T10:00:00Z");
     msg.reactions = vec![
@@ -237,12 +213,7 @@ fn render_message_with_reactions() {
         },
     ];
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "t1:c1".to_string(),
-        name: "General".to_string(),
-        messages: vec![msg],
-    };
+    let conv = make_channel_conv("t1", "c1", "General", vec![msg]);
 
     let state = make_state(vec![team], vec![], vec![conv]);
     let lines = render_to_text(state, 100, 24, 0);
@@ -255,20 +226,7 @@ fn render_message_with_reactions() {
 
 #[test]
 fn render_message_with_html() {
-    let team = CapturedTeamNode {
-        team: Team {
-            id: "t1".to_string(),
-            display_name: Some("Team".to_string()),
-            description: None,
-        },
-        channels: vec![Channel {
-            id: "c1".to_string(),
-            display_name: Some("General".to_string()),
-            description: None,
-            membership_type: None,
-            team_id: String::new(),
-        }],
-    };
+    let team = make_team("t1", "Team", "c1", "General");
 
     let mut msg = make_message("m1", "Dan", "", "2025-01-15T10:00:00Z");
     msg.body = Some(MessageBody {
@@ -276,12 +234,7 @@ fn render_message_with_html() {
         content: Some("<b>bold</b> and <br>newline".to_string()),
     });
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "t1:c1".to_string(),
-        name: "General".to_string(),
-        messages: vec![msg],
-    };
+    let conv = make_channel_conv("t1", "c1", "General", vec![msg]);
 
     let state = make_state(vec![team], vec![], vec![conv]);
     let lines = render_to_text(state, 100, 24, 0);
@@ -297,20 +250,7 @@ fn render_message_with_html() {
 
 #[test]
 fn render_message_with_attachment() {
-    let team = CapturedTeamNode {
-        team: Team {
-            id: "t1".to_string(),
-            display_name: Some("Team".to_string()),
-            description: None,
-        },
-        channels: vec![Channel {
-            id: "c1".to_string(),
-            display_name: Some("General".to_string()),
-            description: None,
-            membership_type: None,
-            team_id: String::new(),
-        }],
-    };
+    let team = make_team("t1", "Team", "c1", "General");
 
     let mut msg = make_message("m1", "Eve", "See attached", "2025-01-15T10:00:00Z");
     msg.attachments = vec![Attachment {
@@ -321,12 +261,7 @@ fn render_message_with_attachment() {
         content_url: Some("https://example.com/report.pdf".to_string()),
     }];
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "t1:c1".to_string(),
-        name: "General".to_string(),
-        messages: vec![msg],
-    };
+    let conv = make_channel_conv("t1", "c1", "General", vec![msg]);
 
     let state = make_state(vec![team], vec![], vec![conv]);
     let lines = render_to_text(state, 100, 24, 0);
@@ -340,20 +275,7 @@ fn render_message_with_attachment() {
 
 #[test]
 fn render_different_sizes() {
-    let team = CapturedTeamNode {
-        team: Team {
-            id: "t1".to_string(),
-            display_name: Some("Team".to_string()),
-            description: None,
-        },
-        channels: vec![Channel {
-            id: "c1".to_string(),
-            display_name: Some("General".to_string()),
-            description: None,
-            membership_type: None,
-            team_id: String::new(),
-        }],
-    };
+    let team = make_team("t1", "Team", "c1", "General");
 
     let messages = vec![make_message(
         "m1",
@@ -362,12 +284,7 @@ fn render_different_sizes() {
         "2025-01-15T10:00:00Z",
     )];
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "t1:c1".to_string(),
-        name: "General".to_string(),
-        messages,
-    };
+    let conv = make_channel_conv("t1", "c1", "General", messages);
 
     let state = make_state(vec![team], vec![], vec![conv]);
 
@@ -543,12 +460,12 @@ fn anonymize_scrambles_pii() {
         }),
     }];
 
-    let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "real-team-guid:real-channel-guid".to_string(),
-        name: "design-reviews".to_string(),
-        messages: vec![msg],
-    };
+    let conv = make_channel_conv(
+        "real-team-guid",
+        "real-channel-guid",
+        "design-reviews",
+        vec![msg],
+    );
 
     let mut state = CapturedState {
         user: User {
