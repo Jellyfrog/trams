@@ -4,7 +4,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::app::App;
+use crate::app::{App, AppMode};
 
 /// Render the full Matterhorn-style layout.
 pub fn render(frame: &mut Frame, app: &mut App) {
@@ -41,21 +41,24 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     super::input::render(frame, app, main_chunks[2]);
     super::statusbar::render_status(frame, app, main_chunks[3]);
 
-    // Overlays.
-    super::switcher::render(frame, app);
-    super::reaction_picker::render(frame, app);
-    super::presence_picker::render(frame, app);
-    super::help::render(frame, app);
-    super::debug::render(frame, app);
-    super::setup::render(frame, app);
-    super::auth::render(frame, app);
+    // Overlays. At most one mode-keyed overlay is visible at a time.
+    match app.mode {
+        AppMode::ChannelSwitcher => super::switcher::render(frame, app),
+        AppMode::ReactionPicker => super::reaction_picker::render(frame, app),
+        AppMode::PresencePicker => super::presence_picker::render(frame, app),
+        AppMode::Help => super::help::render(frame),
+        AppMode::Debug => super::debug::render(frame, app),
+        AppMode::Setup => super::setup::render(frame, app),
+        AppMode::Authenticating => super::auth::render(frame, app),
+        _ => {}
+    }
+    // Keyed on startup/shutdown state rather than mode, so it is independent.
     super::shutdown::render(frame, app);
 }
 
-fn app_sidebar_width(_app: &App, area: Rect) -> u16 {
-    // Use ~25% of width, min 20, max 40.
-    let quarter = area.width / 4;
-    quarter.clamp(20, 40)
+fn app_sidebar_width(app: &App, area: Rect) -> u16 {
+    // Honor the configured width, but never let the sidebar take the screen.
+    app.sidebar_width.clamp(20, 40).min(area.width / 2)
 }
 
 /// Centre a fixed-size popup inside `area`, clamped to leave a small margin.
@@ -125,6 +128,14 @@ fn popup_rect(area: Rect, vertical: [Constraint; 3], width: u16) -> Rect {
         .split(rows[1])[1]
 }
 
+/// The bordered block every overlay draws itself inside.
+pub fn popup_block<'a>(title: impl Into<Line<'a>>, border: Color) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border))
+}
+
 /// Draw a bordered popup over `area`, clearing whatever is underneath it.
 pub fn render_popup<'a>(
     frame: &mut Frame,
@@ -133,10 +144,7 @@ pub fn render_popup<'a>(
     border: Color,
     body: Paragraph<'a>,
 ) {
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border));
+    let block = popup_block(title, border);
 
     frame.render_widget(Clear, area);
     frame.render_widget(body.block(block), area);

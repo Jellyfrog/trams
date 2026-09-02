@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::error::{Result, TramsError};
 
@@ -94,25 +94,6 @@ impl CloudflareTunnel {
     /// Get the public HTTPS URL for this tunnel.
     pub fn public_url(&self) -> &str {
         &self.public_url
-    }
-
-    /// Get the webhook URL (public URL + /webhook path).
-    pub fn webhook_url(&self) -> String {
-        format!("{}/webhook", self.public_url)
-    }
-
-    /// Check if the tunnel process is still running.
-    pub async fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-
-    /// Stop the tunnel.
-    pub async fn stop(&mut self) {
-        if let Err(e) = self.child.kill().await {
-            warn!("Failed to kill cloudflared: {e}");
-        } else {
-            info!("Cloudflare tunnel stopped");
-        }
     }
 }
 

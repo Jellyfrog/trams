@@ -7,8 +7,6 @@ pub struct GraphResponse<T> {
     pub value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     pub next_link: Option<String>,
-    #[serde(rename = "@odata.count")]
-    pub count: Option<i64>,
 }
 
 /// Current user profile.

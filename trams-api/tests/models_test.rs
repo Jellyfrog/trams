@@ -63,14 +63,20 @@ fn deserialize_chat() {
 }
 
 #[test]
-fn deserialize_chat_one_on_one() {
-    let json = r#"{
-        "id": "chat-def",
-        "chatType": "oneOnOne"
-    }"#;
+fn deserialize_chat_types() {
+    let cases = [
+        ("oneOnOne", ChatType::OneOnOne),
+        ("group", ChatType::Group),
+        ("meeting", ChatType::Meeting),
+        // Anything the Graph API adds later must land in `Unknown`, not fail.
+        ("somethingNew", ChatType::Unknown),
+    ];
 
-    let chat: Chat = serde_json::from_str(json).unwrap();
-    assert_eq!(chat.chat_type, Some(ChatType::OneOnOne));
+    for (wire, expected) in cases {
+        let json = format!(r#"{{"id": "chat-def", "chatType": "{wire}"}}"#);
+        let chat: Chat = serde_json::from_str(&json).unwrap();
+        assert_eq!(chat.chat_type, Some(expected), "chatType {wire}");
+    }
 }
 
 #[test]

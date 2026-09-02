@@ -109,42 +109,26 @@ impl GraphClient {
     }
 
     /// Fetch all pages of a paginated response.
+    ///
+    /// Goes through `get`, so paged requests inherit the same auth, error
+    /// mapping and 429 retry as single-shot ones. `build_url` passes absolute
+    /// URLs straight through, which is what an `@odata.nextLink` is.
     pub async fn get_all_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
         let mut items = Vec::new();
-        let mut url = self.build_url(path);
+        let mut next = Some(path.to_string());
         let mut page_num = 0u32;
 
-        loop {
-            let token = self.auth.access_token().await?;
-            let resp = self.http.get(&url).bearer_auth(&token).send().await?;
-
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            debug!("GET {url} -> {status} ({} bytes)", body.len());
-
-            if !status.is_success() {
-                debug!("GET {url} response body: {body}");
-                return Err(Self::graph_err(status, body));
-            }
-
-            let page: GraphResponse<T> = serde_json::from_str(&body)?;
+        while let Some(url) = next {
+            let page: GraphResponse<T> = self.get(&url).await?;
             let count = page.value.len();
             items.extend(page.value);
             page_num += 1;
-
-            match page.next_link {
-                Some(next) => {
-                    debug!("Page {page_num}: {count} items, fetching next page");
-                    url = next;
-                }
-                None => {
-                    debug!(
-                        "Page {page_num}: {count} items, no more pages (total: {})",
-                        items.len()
-                    );
-                    break;
-                }
-            }
+            next = page.next_link;
+            debug!(
+                "Page {page_num}: {count} items, total {} so far, more pages: {}",
+                items.len(),
+                next.is_some()
+            );
         }
 
         Ok(items)

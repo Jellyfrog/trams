@@ -24,6 +24,11 @@ struct WebhookState {
 /// Start the webhook HTTP server for receiving Graph API change notifications.
 ///
 /// Returns the local address the server is listening on.
+/// Route the Graph API posts change notifications to.
+pub const WEBHOOK_PATH: &str = "/webhook";
+/// Route the Graph API posts subscription lifecycle events to.
+pub const LIFECYCLE_PATH: &str = "/lifecycle";
+
 pub async fn start_webhook_server(
     port: u16,
     subscription_manager: Arc<SubscriptionManager>,
@@ -33,8 +38,14 @@ pub async fn start_webhook_server(
     });
 
     let app = Router::new()
-        .route("/webhook", post(handle_notification).get(handle_validation))
-        .route("/lifecycle", post(handle_lifecycle).get(handle_validation))
+        .route(
+            WEBHOOK_PATH,
+            post(handle_notification).get(handle_validation),
+        )
+        .route(
+            LIFECYCLE_PATH,
+            post(handle_lifecycle).get(handle_validation),
+        )
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;

@@ -19,6 +19,5 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2"
 image = "0.25"
 ratatui-image = { version = "10", default-features = false, features = ["crossterm", "image-defaults"] }

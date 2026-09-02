@@ -28,7 +28,6 @@ pub enum Focus {
 
 /// Current app mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum AppMode {
     Setup,
     Authenticating,
@@ -113,6 +112,38 @@ impl ActiveConversation {
 }
 
 /// A team with its channels in the sidebar tree.
+/// A message body's derived render inputs.
+///
+/// These are pure functions of the message body, so they are computed once when
+/// messages are assigned rather than re-derived on every frame.
+#[derive(Debug, Clone, Default)]
+pub struct RenderedBody {
+    /// The body as the message pane displays it.
+    pub text: String,
+    /// `src` URLs of inline images/GIFs.
+    pub img_srcs: Vec<String>,
+    /// Duration labels for inline videos.
+    pub video_infos: Vec<String>,
+}
+
+impl RenderedBody {
+    pub fn build(msg: &Message) -> Self {
+        let raw = msg
+            .body
+            .as_ref()
+            .and_then(|b| b.content.as_deref())
+            .unwrap_or_default();
+        Self {
+            text: crate::html::to_display_text(raw),
+            img_srcs: crate::html::img_srcs(raw),
+            video_infos: crate::html::video_infos(raw),
+        }
+    }
+}
+
+/// The signed-in user, their teams with channels, and their chats.
+pub type Workspace = (User, Vec<(Team, Vec<Channel>)>, Vec<Chat>);
+
 #[derive(Debug, Clone)]
 pub struct TeamNode {
     pub team: Team,
@@ -131,6 +162,9 @@ pub struct App {
     pub teams: Vec<TeamNode>,
     pub chats: Vec<Chat>,
     pub messages: Vec<Message>,
+    /// Per-message derived render inputs, index-aligned with `messages`.
+    /// Maintained only via `set_messages`/`extend_messages`/`remove_message`/`clear_messages`.
+    pub rendered: Vec<RenderedBody>,
     pub active: ActiveConversation,
 
     // Sidebar state.
@@ -175,7 +209,6 @@ pub struct App {
     pub collapsed_threads: HashSet<String>,
 
     // Reaction picker state.
-    pub reaction_target: Option<usize>,
     pub reaction_index: usize,
 
     // Presence picker state.
@@ -190,6 +223,11 @@ pub struct App {
 
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
+
+    /// Set whenever state changes in a way the next frame should show.
+    /// The main loop only redraws when this is set (or once a second, to keep
+    /// the header's relative timestamp moving).
+    pub dirty: bool,
     pub event_count: usize,
     pub total_messages_sent: usize,
 
@@ -213,6 +251,8 @@ pub struct App {
     // Display settings.
     pub newest_bottom: bool,
     pub enable_images: bool,
+    /// Preferred sidebar width in columns, from config.
+    pub sidebar_width: u16,
 
     // Image rendering.
     pub image_picker: Option<ratatui_image::picker::Picker>,
@@ -222,7 +262,6 @@ pub struct App {
 
     // Config / auth state for startup flow.
     pub config_path: String,
-    pub auth_message: Option<String>,
     pub auth_user_code: Option<String>,
     pub auth_verification_uri: Option<String>,
     pub auth_error: Option<String>,
@@ -283,6 +322,7 @@ impl App {
             teams: Vec::new(),
             chats: Vec::new(),
             messages: Vec::new(),
+            rendered: Vec::new(),
             active: ActiveConversation::None,
             sidebar_index: 0,
             sidebar_items: Vec::new(),
@@ -307,13 +347,13 @@ impl App {
             history_index: None,
             history_stash: String::new(),
             collapsed_threads: HashSet::new(),
-            reaction_target: None,
             reaction_index: 0,
             presence_index: 0,
             current_presence: None,
             unread: HashMap::new(),
             last_read: HashMap::new(),
             last_event_time: None,
+            dirty: true,
             event_count: 0,
             total_messages_sent: 0,
             debug_lines: Vec::new(),
@@ -326,14 +366,54 @@ impl App {
             graph_client: None,
             newest_bottom: true,
             enable_images: true,
+            sidebar_width: 24,
             image_picker: None,
             image_cache: HashMap::new(),
             config_path: String::new(),
-            auth_message: None,
             auth_user_code: None,
             auth_verification_uri: None,
             auth_error: None,
         }
+    }
+
+    /// Replace the loaded messages, rebuilding their derived bodies.
+    pub fn set_messages(&mut self, msgs: Vec<Message>) {
+        self.rendered = msgs.iter().map(RenderedBody::build).collect();
+        self.messages = msgs;
+    }
+
+    /// Append a newly loaded page of messages.
+    pub fn extend_messages(&mut self, msgs: Vec<Message>) {
+        self.rendered.extend(msgs.iter().map(RenderedBody::build));
+        self.messages.extend(msgs);
+    }
+
+    /// Drop the message at `index`, keeping the derived bodies aligned.
+    pub fn remove_message(&mut self, index: usize) {
+        self.messages.remove(index);
+        self.rendered.remove(index);
+    }
+
+    /// Drop all loaded messages.
+    pub fn clear_messages(&mut self) {
+        self.messages.clear();
+        self.rendered.clear();
+    }
+
+    /// Install a freshly fetched workspace and rebuild the sidebar.
+    pub fn populate_workspace(&mut self, workspace: Workspace) {
+        let (user, teams, chats) = workspace;
+        self.user = Some(user);
+        self.chats = chats;
+        self.teams = teams
+            .into_iter()
+            .map(|(team, channels)| TeamNode {
+                team,
+                channels,
+                collapsed: false,
+            })
+            .collect();
+        self.rebuild_sidebar();
     }
 
     /// Rebuild the flat list of sidebar items from teams/chats data.
@@ -369,34 +449,14 @@ impl App {
         if !self.chats.is_empty() {
             self.sidebar_items.push(SidebarItem::ChatSection);
 
-            let current_user_id = self.user.as_ref().map(|u| u.id.as_str());
+            let names: Vec<String> = self
+                .chats
+                .iter()
+                .enumerate()
+                .map(|(ci, chat)| self.chat_name(chat, ci))
+                .collect();
 
-            for (ci, chat) in self.chats.iter().enumerate() {
-                let name = chat
-                    .topic
-                    .clone()
-                    .or_else(|| {
-                        // Use member names for unnamed chats, excluding the current user.
-                        let names: Vec<_> = chat
-                            .members
-                            .iter()
-                            .filter(|m| {
-                                // Filter out the current user.
-                                match (current_user_id, m.user_id.as_deref()) {
-                                    (Some(uid), Some(mid)) => uid != mid,
-                                    _ => true,
-                                }
-                            })
-                            .filter_map(|m| m.display_name.clone())
-                            .collect();
-                        if names.is_empty() {
-                            None
-                        } else {
-                            Some(names.join(", "))
-                        }
-                    })
-                    .unwrap_or_else(|| format!("Chat {}", ci + 1));
-
+            for (chat, name) in self.chats.iter().zip(names) {
                 self.sidebar_items.push(SidebarItem::Chat {
                     chat_id: chat.id.clone(),
                     name,
@@ -433,10 +493,8 @@ impl App {
     /// Select the current sidebar item.
     pub fn select_sidebar_item(&mut self) -> Option<ActiveConversation> {
         match self.sidebar_items.get(self.sidebar_index)? {
-            SidebarItem::TeamHeader { index, .. } => {
-                let idx = *index;
-                self.teams[idx].collapsed = !self.teams[idx].collapsed;
-                self.rebuild_sidebar();
+            SidebarItem::TeamHeader { .. } => {
+                self.toggle_collapse();
                 None
             }
             item => item.to_conversation(),
@@ -460,51 +518,43 @@ impl App {
         self.input_cursor += c.len_utf8();
     }
 
+    /// Byte index of the char boundary before the cursor (or 0 at the start).
+    fn prev_boundary(&self) -> usize {
+        self.input_buffer[..self.input_cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// Byte index of the char boundary after the cursor (or the end).
+    fn next_boundary(&self) -> usize {
+        self.input_buffer[self.input_cursor..]
+            .char_indices()
+            .nth(1)
+            .map_or(self.input_buffer.len(), |(i, _)| self.input_cursor + i)
+    }
+
     /// Delete character before cursor.
     pub fn input_backspace(&mut self) {
-        if self.input_cursor > 0 {
-            let prev = self.input_buffer[..self.input_cursor]
-                .char_indices()
-                .next_back()
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            self.input_buffer.drain(prev..self.input_cursor);
-            self.input_cursor = prev;
-        }
+        let prev = self.prev_boundary();
+        self.input_buffer.drain(prev..self.input_cursor);
+        self.input_cursor = prev;
     }
 
     /// Delete character at cursor.
     pub fn input_delete(&mut self) {
-        if self.input_cursor < self.input_buffer.len() {
-            let next = self.input_buffer[self.input_cursor..]
-                .char_indices()
-                .nth(1)
-                .map(|(i, _)| self.input_cursor + i)
-                .unwrap_or(self.input_buffer.len());
-            self.input_buffer.drain(self.input_cursor..next);
-        }
+        let next = self.next_boundary();
+        self.input_buffer.drain(self.input_cursor..next);
     }
 
     /// Move cursor left.
     pub fn input_left(&mut self) {
-        if self.input_cursor > 0 {
-            self.input_cursor = self.input_buffer[..self.input_cursor]
-                .char_indices()
-                .next_back()
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-        }
+        self.input_cursor = self.prev_boundary();
     }
 
     /// Move cursor right.
     pub fn input_right(&mut self) {
-        if self.input_cursor < self.input_buffer.len() {
-            self.input_cursor = self.input_buffer[self.input_cursor..]
-                .char_indices()
-                .nth(1)
-                .map(|(i, _)| self.input_cursor + i)
-                .unwrap_or(self.input_buffer.len());
-        }
+        self.input_cursor = self.next_boundary();
     }
 
     /// Move cursor one word left.
@@ -596,38 +646,63 @@ impl App {
         text
     }
 
+    /// Display name for a chat: its topic, else the other members' names,
+    /// else a positional fallback. `index` is the chat's position in `chats`.
+    pub fn chat_name(&self, chat: &Chat, index: usize) -> String {
+        if let Some(topic) = &chat.topic {
+            return topic.clone();
+        }
+        let current_user_id = self.user.as_ref().map(|u| u.id.as_str());
+        let names: Vec<_> = chat
+            .members
+            .iter()
+            // Leave out the current user; a 1:1 chat should read as the other person.
+            .filter(|m| match (current_user_id, m.user_id.as_deref()) {
+                (Some(uid), Some(mid)) => uid != mid,
+                _ => true,
+            })
+            .filter_map(|m| m.display_name.clone())
+            .collect();
+
+        if names.is_empty() {
+            format!("Chat {}", index + 1)
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// Display name for the conversation with `id` (a channel id or a chat id).
+    ///
+    /// The single source of truth for how a conversation is named, so the
+    /// sidebar, the message-pane title and desktop notifications agree.
+    pub fn conversation_name(&self, id: &str) -> Option<String> {
+        for team_node in &self.teams {
+            for ch in &team_node.channels {
+                if ch.id == id {
+                    return Some(format!(
+                        "#{} - {}",
+                        ch.display_name.as_deref().unwrap_or("unknown"),
+                        team_node.team.display_name.as_deref().unwrap_or("unknown")
+                    ));
+                }
+            }
+        }
+        self.chats
+            .iter()
+            .position(|c| c.id == id)
+            .map(|i| self.chat_name(&self.chats[i], i))
+    }
+
     /// Get the name of the current active conversation.
     pub fn active_name(&self) -> String {
-        match &self.active {
-            ActiveConversation::Channel {
-                team_id,
-                channel_id,
-            } => {
-                for team_node in &self.teams {
-                    if team_node.team.id == *team_id {
-                        for ch in &team_node.channels {
-                            if ch.id == *channel_id {
-                                return format!(
-                                    "#{} - {}",
-                                    ch.display_name.as_deref().unwrap_or("unknown"),
-                                    team_node.team.display_name.as_deref().unwrap_or("unknown")
-                                );
-                            }
-                        }
-                    }
-                }
-                "Unknown Channel".into()
-            }
-            ActiveConversation::Chat { chat_id } => {
-                for chat in &self.chats {
-                    if chat.id == *chat_id {
-                        return chat.topic.clone().unwrap_or_else(|| "Direct Chat".into());
-                    }
-                }
-                "Unknown Chat".into()
-            }
-            ActiveConversation::None => "No conversation selected".into(),
-        }
+        let Some(id) = self.active.id() else {
+            return "No conversation selected".into();
+        };
+        self.conversation_name(id)
+            .unwrap_or_else(|| match self.active {
+                ActiveConversation::Channel { .. } => "Unknown Channel".into(),
+                _ => "Unknown Chat".into(),
+            })
     }
 
     /// Resolve the parent message ID for a given message index.

@@ -20,17 +20,8 @@ pub enum TramsError {
     #[error("Graph API error: {status} - {message}")]
     GraphApi { status: u16, message: String },
 
-    #[error("Subscription error: {0}")]
-    Subscription(String),
-
     #[error("Tunnel error: {0}")]
     Tunnel(String),
-
-    #[error("URL parse error: {0}")]
-    UrlParse(#[from] url::ParseError),
-
-    #[error("{0}")]
-    Other(String),
 }
 
 pub type Result<T> = std::result::Result<T, TramsError>;
