@@ -3,7 +3,10 @@ use trams_api::models::{
     Attachment, Channel, Chat, ChatMember, ChatMessageReaction, Mention, MentionedEntity, Message,
     MessageBody, MessageFrom, Team, User, UserIdentity,
 };
-use trams_tui::capture::{self, CapturedConversation, CapturedState, CapturedTeamNode};
+use trams_api::ConversationRef;
+use trams_tui::capture::{
+    self, CapturedConversation, CapturedState, CapturedTarget, CapturedTeamNode,
+};
 
 /// Build a minimal `Message` with required fields.
 fn make_message(id: &str, sender_name: &str, body_text: &str, timestamp: &str) -> Message {
@@ -60,8 +63,10 @@ fn make_channel_conv(
     messages: Vec<Message>,
 ) -> CapturedConversation {
     CapturedConversation {
-        kind: "channel".to_string(),
-        id: format!("{team_id}:{chan_id}"),
+        target: CapturedTarget::Channel {
+            team_id: team_id.to_string(),
+            channel_id: chan_id.to_string(),
+        },
         name: name.to_string(),
         messages,
     }
@@ -346,8 +351,10 @@ fn capture_state_round_trip() {
     }];
 
     let conv = CapturedConversation {
-        kind: "channel".to_string(),
-        id: "t1:c1".to_string(),
+        target: CapturedTarget::Channel {
+            team_id: "t1".to_string(),
+            channel_id: "c1".to_string(),
+        },
         name: "general".to_string(),
         messages: vec![make_message(
             "msg-1",
@@ -383,8 +390,10 @@ fn capture_state_round_trip() {
         state.chats[0].members.len()
     );
     assert_eq!(restored.conversations.len(), state.conversations.len());
-    assert_eq!(restored.conversations[0].kind, state.conversations[0].kind);
-    assert_eq!(restored.conversations[0].id, state.conversations[0].id);
+    assert_eq!(
+        restored.conversations[0].target.to_conversation(),
+        state.conversations[0].target.to_conversation()
+    );
     assert_eq!(restored.conversations[0].name, state.conversations[0].name);
     assert_eq!(
         restored.conversations[0].messages.len(),
@@ -575,7 +584,7 @@ fn anonymize_scrambles_pii() {
     );
 
     // Structural fields should be preserved.
-    assert_eq!(state.conversations[0].kind, "channel");
+    assert_eq!(state.conversations[0].target.kind(), "channel");
     assert_eq!(
         state.conversations[0].messages[0].message_type,
         Some("message".to_string())
@@ -584,5 +593,52 @@ fn anonymize_scrambles_pii() {
     assert_eq!(
         state.teams[0].channels[0].membership_type,
         Some("standard".to_string())
+    );
+}
+
+#[test]
+fn legacy_fixture_format_still_loads() {
+    // Fixtures captured before the conversation target became typed packed a
+    // channel's two ids into one "team:channel" string under `id`. They must
+    // keep working, so existing fixture files on disk are not invalidated.
+    let legacy = r#"{
+        "user": {"id": "u1", "displayName": "Test User"},
+        "teams": [],
+        "chats": [],
+        "conversations": [
+            {"kind": "channel", "id": "t1:c1", "name": "General", "messages": []},
+            {"kind": "chat", "id": "19:abc@thread.v2", "name": "Alice", "messages": []}
+        ]
+    }"#;
+
+    let state: CapturedState = serde_json::from_str(legacy).unwrap();
+    assert_eq!(
+        state.conversations[0].target.to_conversation(),
+        ConversationRef::channel("t1", "c1")
+    );
+    assert_eq!(
+        state.conversations[1].target.to_conversation(),
+        ConversationRef::chat("19:abc@thread.v2")
+    );
+}
+
+#[test]
+fn typed_fixture_round_trips() {
+    let state = make_state(
+        vec![make_team("t1", "Team", "c1", "General")],
+        vec![],
+        vec![make_channel_conv("t1", "c1", "General", vec![])],
+    );
+
+    let json = serde_json::to_string(&state).unwrap();
+    // The new form names the ids rather than packing them into one string.
+    assert!(json.contains(r#""kind":"channel""#), "{json}");
+    assert!(json.contains(r#""team_id":"t1""#), "{json}");
+    assert!(json.contains(r#""channel_id":"c1""#), "{json}");
+
+    let restored: CapturedState = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        restored.conversations[0].target.to_conversation(),
+        ConversationRef::channel("t1", "c1")
     );
 }

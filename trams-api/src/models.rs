@@ -222,6 +222,39 @@ pub struct ResourceData {
     pub odata_id: Option<String>,
 }
 
+impl ChangeNotification {
+    /// The changed resource as a REST path, e.g. `/chats/19:x/messages/42`.
+    ///
+    /// Notifications address resources in OData form — `chats('19:x')/messages('42')`
+    /// — which the REST endpoints do not accept.
+    pub fn resource_path(&self) -> Option<String> {
+        let resource = self.resource.as_deref()?.trim_matches('/');
+        if resource.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(resource.len() + 1);
+        for segment in resource.split('/') {
+            out.push('/');
+            match segment.split_once('(') {
+                Some((name, key)) => {
+                    out.push_str(name);
+                    out.push('/');
+                    out.push_str(key.trim_end_matches(')').trim_matches('\''));
+                }
+                None => out.push_str(segment),
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether this notification reports a deletion, which cannot be fetched.
+    pub fn is_deleted(&self) -> bool {
+        self.change_type
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("deleted"))
+    }
+}
+
 /// Lifecycle notification from Graph API (subscriptionRemoved, reauthorizationRequired, missed).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

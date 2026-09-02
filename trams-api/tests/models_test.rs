@@ -303,3 +303,43 @@ fn deserialize_message_from_application() {
     let app = from.application.unwrap();
     assert_eq!(app.display_name.as_deref(), Some("My Bot"));
 }
+
+#[test]
+fn notification_resource_path_converts_odata_keys() {
+    let json = r#"{
+        "subscriptionId": "sub-1",
+        "changeType": "created",
+        "resource": "chats('19:abc@thread.v2')/messages('1700000000000')"
+    }"#;
+    let notif: ChangeNotification = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        notif.resource_path().as_deref(),
+        Some("/chats/19:abc@thread.v2/messages/1700000000000")
+    );
+    assert!(!notif.is_deleted());
+}
+
+#[test]
+fn notification_resource_path_handles_channel_messages() {
+    let json = r#"{
+        "resource": "teams('t-1')/channels('c-1')/messages('m-1')",
+        "changeType": "updated"
+    }"#;
+    let notif: ChangeNotification = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        notif.resource_path().as_deref(),
+        Some("/teams/t-1/channels/c-1/messages/m-1")
+    );
+}
+
+#[test]
+fn notification_resource_path_absent_or_deleted() {
+    let none: ChangeNotification = serde_json::from_str(r#"{"changeType": "created"}"#).unwrap();
+    assert_eq!(none.resource_path(), None);
+
+    let deleted: ChangeNotification = serde_json::from_str(
+        r#"{"resource": "chats('c')/messages('m')", "changeType": "deleted"}"#,
+    )
+    .unwrap();
+    assert!(deleted.is_deleted());
+}
