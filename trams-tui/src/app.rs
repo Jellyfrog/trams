@@ -224,6 +224,11 @@ pub struct App {
     // Stats.
     pub last_event_time: Option<DateTime<Utc>>,
 
+    /// Screen row (0 = first row inside the message pane's border) to the
+    /// index of the message drawn there. Rebuilt by the renderer each frame so
+    /// clicks resolve against real item heights instead of an estimate.
+    pub message_rows: Vec<Option<usize>>,
+
     /// Set whenever state changes in a way the next frame should show.
     /// The main loop only redraws when this is set (or once a second, to keep
     /// the header's relative timestamp moving).
@@ -353,6 +358,7 @@ impl App {
             unread: HashMap::new(),
             last_read: HashMap::new(),
             last_event_time: None,
+            message_rows: Vec::new(),
             dirty: true,
             event_count: 0,
             total_messages_sent: 0,

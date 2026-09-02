@@ -485,6 +485,34 @@ async fn handle_action(
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
     action: Action,
 ) {
+    use Action::*;
+    match action {
+        Quit | ToggleFocus | Up | Down | ToggleCollapse | NextChannel | PrevChannel
+        | MessageSelectMode | PageUp | PageDown => {
+            handle_navigation(app, client, sub_manager, terminal, img_tx, action).await
+        }
+        InsertChar(_) | Backspace | Delete | CursorLeft | CursorRight | Home | End | WordLeft
+        | WordRight | HistoryPrev | HistoryNext => handle_editing(app, action),
+        Reply | React | EditMessage | DeleteMessage | YankMessage | OpenUrl | OpenAttachment => {
+            handle_message_action(app, client, sub_manager, action).await
+        }
+        Select | Back | ChannelSwitcher | SetPresence | Help | Debug => {
+            handle_overlay_action(app, client, sub_manager, terminal, img_tx, action).await
+        }
+        SendMessage => handle_send(app, client, action).await,
+        None => {}
+    }
+}
+
+/// Cursor movement, focus, scrolling and conversation switching.
+async fn handle_navigation(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &Arc<SubscriptionManager>,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
+    action: Action,
+) {
     match action {
         Action::Quit => app.running = false,
         Action::ToggleFocus => {
@@ -531,121 +559,6 @@ async fn handle_action(
                 }
             }
         }
-        Action::Select => {
-            if app.mode == AppMode::PresencePicker {
-                let (label, availability, activity) = PRESENCE_TYPES[app.presence_index];
-                if availability.is_empty() {
-                    // "Reset" option — clear preferred presence.
-                    match client.clear_presence().await {
-                        Ok(()) => {
-                            app.current_presence = None;
-                            app.status_message = Some("Presence reset to automatic".into());
-                        }
-                        Err(e) => {
-                            app.status_message = Some(format!("Failed to reset presence: {e}"));
-                        }
-                    }
-                } else {
-                    match client.set_presence(availability, activity).await {
-                        Ok(()) => {
-                            app.current_presence = Some(availability.to_string());
-                            app.status_message = Some(format!("Status set to {label}"));
-                        }
-                        Err(e) => {
-                            app.status_message = Some(format!("Failed to set presence: {e}"));
-                        }
-                    }
-                }
-                app.close_overlay();
-            } else if app.mode == AppMode::ReactionPicker {
-                if let Some(msg_idx) = app.selected_message {
-                    let (emoji, _) = REACTION_TYPES[app.reaction_index];
-                    if let Some(resource_path) = app.message_resource_path(msg_idx) {
-                        if let Err(e) = client.set_reaction(&resource_path, emoji).await {
-                            app.status_message = Some(format!("Reaction failed: {e}"));
-                        }
-                    }
-                    app.mode = AppMode::MessageSelect;
-                }
-            } else if app.mode == AppMode::ChannelSwitcher {
-                if let Some(conversation) = app.select_switcher_item() {
-                    app.mode = AppMode::Normal;
-                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
-                        .await;
-                }
-            } else if app.focus == Focus::Sidebar {
-                if let Some(conversation) = app.select_sidebar_item() {
-                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
-                        .await;
-                }
-            }
-        }
-        Action::Back => match app.mode {
-            AppMode::Input => {
-                app.mode = AppMode::Normal;
-                app.reply_context = None;
-                app.edit_context = None;
-                app.input_buffer.clear();
-                app.input_cursor = 0;
-            }
-            AppMode::ChannelSwitcher => app.mode = AppMode::Normal,
-            AppMode::MessageSelect => {
-                app.mode = AppMode::Normal;
-                app.selected_message = None;
-            }
-            AppMode::ReactionPicker => {
-                app.mode = AppMode::MessageSelect;
-            }
-            AppMode::PresencePicker => {
-                app.close_overlay();
-            }
-            AppMode::Help | AppMode::Debug => {
-                app.close_overlay();
-            }
-            AppMode::Normal | AppMode::Setup | AppMode::Authenticating => {}
-        },
-        Action::SendMessage => {
-            if app.mode == AppMode::Normal {
-                app.mode = AppMode::Input;
-                return;
-            }
-            if app.mode == AppMode::Input {
-                let raw_text = app.take_input();
-                let text = format_message(&raw_text);
-                if !text.is_empty() {
-                    if let Some(ctx) = app.edit_context.take() {
-                        match client.edit_message(&ctx.resource_path, &text).await {
-                            Ok(_) => {
-                                app.status_message = Some("Message edited".into());
-                            }
-                            Err(e) => app.status_message = Some(format!("Edit failed: {e}")),
-                        }
-                    } else if let Some(ctx) = app.reply_context.take() {
-                        match client
-                            .send_channel_reply(
-                                &ctx.team_id,
-                                &ctx.channel_id,
-                                &ctx.message_id,
-                                &text,
-                            )
-                            .await
-                        {
-                            Ok(_) => app.total_messages_sent += 1,
-                            Err(e) => app.status_message = Some(format!("Reply failed: {e}")),
-                        }
-                    } else {
-                        match send_message(app, client, &text).await {
-                            Ok(_) => app.total_messages_sent += 1,
-                            Err(e) => app.status_message = Some(format!("Send failed: {e}")),
-                        }
-                    }
-                } else {
-                    app.reply_context = None;
-                    app.edit_context = None;
-                }
-                app.mode = AppMode::Normal;
-            }
-        }
         Action::ToggleCollapse => {
             if app.mode == AppMode::MessageSelect {
                 if let Some(idx) = app.selected_message {
@@ -677,6 +590,19 @@ async fn handle_action(
                 };
             }
         }
+        Action::PageUp => {
+            app.scroll_up(10);
+        }
+        Action::PageDown => {
+            app.scroll_down(10);
+        }
+        _ => {}
+    }
+}
+
+/// Edits to the compose buffer: text, cursor motion and history.
+fn handle_editing(app: &mut App, action: Action) {
+    match action {
         Action::InsertChar(c) => {
             if app.mode == AppMode::ChannelSwitcher {
                 app.switcher_query.push(c);
@@ -714,17 +640,22 @@ async fn handle_action(
         }
         Action::Home => app.input_cursor = 0,
         Action::End => app.input_cursor = app.input_buffer.len(),
-        Action::PageUp => {
-            app.scroll_up(10);
-        }
-        Action::PageDown => {
-            app.scroll_down(10);
-        }
-        Action::ChannelSwitcher => {
-            app.mode = AppMode::ChannelSwitcher;
-            app.reset_switcher();
-            app.update_switcher_results();
-        }
+        Action::WordLeft => app.input_word_left(),
+        Action::WordRight => app.input_word_right(),
+        Action::HistoryPrev => app.history_prev(),
+        Action::HistoryNext => app.history_next(),
+        _ => {}
+    }
+}
+
+/// Actions on the selected message: reply, react, edit, delete, yank, open.
+async fn handle_message_action(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &Arc<SubscriptionManager>,
+    action: Action,
+) {
+    match action {
         Action::Reply => {
             if app.mode == AppMode::MessageSelect {
                 if let ActiveConversation::Channel {
@@ -749,115 +680,6 @@ async fn handle_action(
             if app.mode == AppMode::MessageSelect && app.selected_message.is_some() {
                 app.reaction_index = 0;
                 app.mode = AppMode::ReactionPicker;
-            }
-        }
-        Action::SetPresence => {
-            if app.mode == AppMode::PresencePicker {
-                app.close_overlay();
-            } else {
-                // Fetch current presence before showing the picker.
-                if let Ok(presence) = client.get_presence().await {
-                    app.current_presence = presence.availability;
-                }
-                app.presence_index = 0;
-                app.open_overlay(AppMode::PresencePicker);
-            }
-        }
-        Action::Help => {
-            if app.mode == AppMode::Help {
-                app.close_overlay();
-            } else {
-                app.open_overlay(AppMode::Help);
-            }
-        }
-        Action::Debug => {
-            if app.mode == AppMode::Debug {
-                app.close_overlay();
-            } else {
-                // Populate debug info.
-                let mut lines = Vec::new();
-
-                // User info.
-                if let Some(ref user) = app.user {
-                    lines.push(format!(
-                        "User: {}",
-                        user.display_name.as_deref().unwrap_or("?")
-                    ));
-                    lines.push(format!(
-                        "  {}",
-                        user.user_principal_name.as_deref().unwrap_or("?")
-                    ));
-                }
-
-                lines.push(String::new());
-
-                // Active conversation.
-                lines.push(format!("Active: {}", app.active_name()));
-                match &app.active {
-                    ActiveConversation::Channel {
-                        team_id,
-                        channel_id,
-                    } => {
-                        lines.push(format!("  team:    {team_id}"));
-                        lines.push(format!("  channel: {channel_id}"));
-                    }
-                    ActiveConversation::Chat { chat_id } => {
-                        lines.push(format!("  chat: {chat_id}"));
-                    }
-                    ActiveConversation::None => {}
-                }
-                lines.push(format!(
-                    "  Mode: {:?}  Focus: {:?}",
-                    app.previous_mode.as_ref().unwrap_or(&app.mode),
-                    app.focus
-                ));
-
-                lines.push(String::new());
-
-                // Message state.
-                lines.push(format!(
-                    "Messages: {}  Scroll: {}",
-                    app.messages.len(),
-                    app.message_scroll
-                ));
-                if let Some(sel) = app.selected_message {
-                    lines.push(format!("  Selected: {sel}"));
-                }
-                if app.messages_next_link.is_some() {
-                    lines.push("  More messages available (paginated)".into());
-                }
-
-                lines.push(String::new());
-
-                // Stats.
-                lines.push("Stats:".into());
-                lines.push(format!("  Events received: {}", app.event_count));
-                lines.push(format!("  Messages sent: {}", app.total_messages_sent));
-                if let Some(t) = app.last_event_time {
-                    let ago = (chrono::Utc::now() - t).num_seconds();
-                    lines.push(format!("  Last event: {ago}s ago"));
-                }
-
-                lines.push(String::new());
-
-                // Data counts.
-                lines.push(format!("Teams: {}", app.teams.len()));
-                let total_channels: usize = app.teams.iter().map(|t| t.channels.len()).sum();
-                lines.push(format!("  Channels: {total_channels}"));
-                lines.push(format!("Chats: {}", app.chats.len()));
-                let total_unread: usize = app.unread.values().sum();
-                lines.push(format!(
-                    "Unread: {} conversations ({total_unread} total)",
-                    app.unread.len()
-                ));
-                lines.push(format!("Image cache: {} entries", app.image_cache.len()));
-
-                // Subscriptions (stored separately for interactive management).
-                app.debug_subs = sub_manager.list_active_detailed().await;
-                app.debug_sub_index = 0;
-
-                app.debug_lines = lines;
-                app.open_overlay(AppMode::Debug);
             }
         }
         Action::EditMessage => {
@@ -981,12 +803,257 @@ async fn handle_action(
                 }
             }
         }
-        Action::WordLeft => app.input_word_left(),
-        Action::WordRight => app.input_word_right(),
-        Action::HistoryPrev => app.history_prev(),
-        Action::HistoryNext => app.history_next(),
-        Action::None => {}
+        _ => {}
     }
+}
+
+/// Opening, closing and confirming the overlay modes.
+async fn handle_overlay_action(
+    app: &mut App,
+    client: &GraphClient,
+    sub_manager: &Arc<SubscriptionManager>,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
+    action: Action,
+) {
+    match action {
+        Action::Select => {
+            if app.mode == AppMode::PresencePicker {
+                let (label, availability, activity) = PRESENCE_TYPES[app.presence_index];
+                if availability.is_empty() {
+                    // "Reset" option — clear preferred presence.
+                    match client.clear_presence().await {
+                        Ok(()) => {
+                            app.current_presence = None;
+                            app.status_message = Some("Presence reset to automatic".into());
+                        }
+                        Err(e) => {
+                            app.status_message = Some(format!("Failed to reset presence: {e}"));
+                        }
+                    }
+                } else {
+                    match client.set_presence(availability, activity).await {
+                        Ok(()) => {
+                            app.current_presence = Some(availability.to_string());
+                            app.status_message = Some(format!("Status set to {label}"));
+                        }
+                        Err(e) => {
+                            app.status_message = Some(format!("Failed to set presence: {e}"));
+                        }
+                    }
+                }
+                app.close_overlay();
+            } else if app.mode == AppMode::ReactionPicker {
+                if let Some(msg_idx) = app.selected_message {
+                    let (emoji, _) = REACTION_TYPES[app.reaction_index];
+                    if let Some(resource_path) = app.message_resource_path(msg_idx) {
+                        if let Err(e) = client.set_reaction(&resource_path, emoji).await {
+                            app.status_message = Some(format!("Reaction failed: {e}"));
+                        }
+                    }
+                    app.mode = AppMode::MessageSelect;
+                }
+            } else if app.mode == AppMode::ChannelSwitcher {
+                if let Some(conversation) = app.select_switcher_item() {
+                    app.mode = AppMode::Normal;
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
+                        .await;
+                }
+            } else if app.focus == Focus::Sidebar {
+                if let Some(conversation) = app.select_sidebar_item() {
+                    switch_conversation(app, client, sub_manager, terminal, img_tx, conversation)
+                        .await;
+                }
+            }
+        }
+        Action::Back => match app.mode {
+            AppMode::Input => {
+                app.mode = AppMode::Normal;
+                app.reply_context = None;
+                app.edit_context = None;
+                app.input_buffer.clear();
+                app.input_cursor = 0;
+            }
+            AppMode::ChannelSwitcher => app.mode = AppMode::Normal,
+            AppMode::MessageSelect => {
+                app.mode = AppMode::Normal;
+                app.selected_message = None;
+            }
+            AppMode::ReactionPicker => {
+                app.mode = AppMode::MessageSelect;
+            }
+            AppMode::PresencePicker => {
+                app.close_overlay();
+            }
+            AppMode::Help | AppMode::Debug => {
+                app.close_overlay();
+            }
+            AppMode::Normal | AppMode::Setup | AppMode::Authenticating => {}
+        },
+        Action::ChannelSwitcher => {
+            app.mode = AppMode::ChannelSwitcher;
+            app.reset_switcher();
+            app.update_switcher_results();
+        }
+        Action::SetPresence => {
+            if app.mode == AppMode::PresencePicker {
+                app.close_overlay();
+            } else {
+                // Fetch current presence before showing the picker.
+                if let Ok(presence) = client.get_presence().await {
+                    app.current_presence = presence.availability;
+                }
+                app.presence_index = 0;
+                app.open_overlay(AppMode::PresencePicker);
+            }
+        }
+        Action::Help => {
+            if app.mode == AppMode::Help {
+                app.close_overlay();
+            } else {
+                app.open_overlay(AppMode::Help);
+            }
+        }
+        Action::Debug => {
+            if app.mode == AppMode::Debug {
+                app.close_overlay();
+            } else {
+                // Subscriptions are stored separately for interactive management.
+                app.debug_subs = sub_manager.list_active_detailed().await;
+                app.debug_sub_index = 0;
+                app.debug_lines = debug_lines(app);
+                app.open_overlay(AppMode::Debug);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Sending the composed message, as a new post, reply or edit.
+async fn handle_send(app: &mut App, client: &GraphClient, action: Action) {
+    if action != Action::SendMessage {
+        return;
+    }
+    if app.mode == AppMode::Normal {
+        app.mode = AppMode::Input;
+        return;
+    }
+    if app.mode == AppMode::Input {
+        let raw_text = app.take_input();
+        let text = format_message(&raw_text);
+        if !text.is_empty() {
+            if let Some(ctx) = app.edit_context.take() {
+                match client.edit_message(&ctx.resource_path, &text).await {
+                    Ok(_) => {
+                        app.status_message = Some("Message edited".into());
+                    }
+                    Err(e) => app.status_message = Some(format!("Edit failed: {e}")),
+                }
+            } else if let Some(ctx) = app.reply_context.take() {
+                match client
+                    .send_channel_reply(&ctx.team_id, &ctx.channel_id, &ctx.message_id, &text)
+                    .await
+                {
+                    Ok(_) => app.total_messages_sent += 1,
+                    Err(e) => app.status_message = Some(format!("Reply failed: {e}")),
+                }
+            } else {
+                match send_message(app, client, &text).await {
+                    Ok(_) => app.total_messages_sent += 1,
+                    Err(e) => app.status_message = Some(format!("Send failed: {e}")),
+                }
+            }
+        } else {
+            app.reply_context = None;
+            app.edit_context = None;
+        }
+        app.mode = AppMode::Normal;
+    }
+}
+
+/// Build the text shown in the debug overlay.
+///
+/// Pure formatting over the current state, kept out of the key dispatcher.
+fn debug_lines(app: &App) -> Vec<String> {
+    // Populate debug info.
+    let mut lines = Vec::new();
+
+    // User info.
+    if let Some(ref user) = app.user {
+        lines.push(format!(
+            "User: {}",
+            user.display_name.as_deref().unwrap_or("?")
+        ));
+        lines.push(format!(
+            "  {}",
+            user.user_principal_name.as_deref().unwrap_or("?")
+        ));
+    }
+
+    lines.push(String::new());
+
+    // Active conversation.
+    lines.push(format!("Active: {}", app.active_name()));
+    match &app.active {
+        ActiveConversation::Channel {
+            team_id,
+            channel_id,
+        } => {
+            lines.push(format!("  team:    {team_id}"));
+            lines.push(format!("  channel: {channel_id}"));
+        }
+        ActiveConversation::Chat { chat_id } => {
+            lines.push(format!("  chat: {chat_id}"));
+        }
+        ActiveConversation::None => {}
+    }
+    lines.push(format!(
+        "  Mode: {:?}  Focus: {:?}",
+        app.previous_mode.as_ref().unwrap_or(&app.mode),
+        app.focus
+    ));
+
+    lines.push(String::new());
+
+    // Message state.
+    lines.push(format!(
+        "Messages: {}  Scroll: {}",
+        app.messages.len(),
+        app.message_scroll
+    ));
+    if let Some(sel) = app.selected_message {
+        lines.push(format!("  Selected: {sel}"));
+    }
+    if app.messages_next_link.is_some() {
+        lines.push("  More messages available (paginated)".into());
+    }
+
+    lines.push(String::new());
+
+    // Stats.
+    lines.push("Stats:".into());
+    lines.push(format!("  Events received: {}", app.event_count));
+    lines.push(format!("  Messages sent: {}", app.total_messages_sent));
+    if let Some(t) = app.last_event_time {
+        let ago = (chrono::Utc::now() - t).num_seconds();
+        lines.push(format!("  Last event: {ago}s ago"));
+    }
+
+    lines.push(String::new());
+
+    // Data counts.
+    lines.push(format!("Teams: {}", app.teams.len()));
+    let total_channels: usize = app.teams.iter().map(|t| t.channels.len()).sum();
+    lines.push(format!("  Channels: {total_channels}"));
+    lines.push(format!("Chats: {}", app.chats.len()));
+    let total_unread: usize = app.unread.values().sum();
+    lines.push(format!(
+        "Unread: {} conversations ({total_unread} total)",
+        app.unread.len()
+    ));
+    lines.push(format!("Image cache: {} entries", app.image_cache.len()));
+
+    lines
 }
 
 async fn switch_conversation(
@@ -1157,28 +1224,12 @@ async fn handle_mouse(
             // Click in messages area.
             else if app.area_messages.contains(pos) {
                 app.focus = Focus::Messages;
-                if !app.messages.is_empty() {
-                    let visible = app.visible_messages();
-                    // Each message takes ~2-3 lines; estimate index from row position.
-                    let clicked_row = (row - app.area_messages.y).saturating_sub(1) as usize;
-                    // Rough estimate: each message is ~3 lines.
-                    let visible_height = app.area_messages.height.saturating_sub(2) as usize;
-                    let total = visible.len();
-                    let offset = if total > visible_height / 3 {
-                        total
-                            .saturating_sub(visible_height / 3)
-                            .min(app.message_scroll)
-                    } else {
-                        0
-                    };
-                    let approx_idx = offset + clicked_row / 3;
-                    if approx_idx < visible.len() {
-                        let (orig_idx, _, _) = visible[approx_idx];
-                        app.selected_message = Some(orig_idx);
-                        if app.mode != AppMode::MessageSelect {
-                            app.mode = AppMode::MessageSelect;
-                        }
-                    }
+                // Resolve the click against the row map the renderer published,
+                // so it lands on the message actually drawn under the cursor.
+                let clicked_row = (row - app.area_messages.y).saturating_sub(1) as usize;
+                if let Some(orig_idx) = app.message_rows.get(clicked_row).copied().flatten() {
+                    app.selected_message = Some(orig_idx);
+                    app.mode = AppMode::MessageSelect;
                 }
             }
             // Click in input area.
