@@ -362,7 +362,7 @@ async fn post_auth_startup(
         // fetches run together: awaiting them one at a time would freeze the
         // draw and the key handling below for a round trip per notification.
         let spliced = !changed_paths.is_empty();
-        if !reload_active && !changed_paths.is_empty() {
+        if spliced && !reload_active {
             reload_active = !splice_messages(app, &client, &changed_paths).await;
         }
         if reload_active {
@@ -505,6 +505,11 @@ async fn handle_action(
     action: Action,
 ) {
     use Action::*;
+    // Each group below is handled by exactly one sub-handler, and this match is
+    // exhaustive, so adding an `Action` is a compile error here. Routing one to
+    // the wrong group is not caught by the compiler: the sub-handler logs it
+    // rather than panicking, because a panic would unwind past the raw-mode
+    // teardown in `main` and leave the terminal unusable.
     match action {
         Quit | ToggleFocus | Up | Down | ToggleCollapse | NextChannel | PrevChannel
         | MessageSelectMode | PageUp | PageDown => {
@@ -580,7 +585,7 @@ async fn handle_navigation(
         }
         Action::ToggleCollapse => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     app.toggle_thread_collapse(idx);
                 }
             } else {
@@ -615,10 +620,7 @@ async fn handle_navigation(
         Action::PageDown => {
             app.scroll_down(10);
         }
-        // `handle_action` routes only the actions above here. Panicking rather
-        // than ignoring keeps a future mis-routing loud instead of silently
-        // making a key press do nothing.
-        other => unreachable!("{other:?} is not routed to handle_navigation"),
+        other => error!("{other:?} is not routed to handle_navigation"),
     }
 }
 
@@ -666,10 +668,7 @@ fn handle_editing(app: &mut App, action: Action) {
         Action::WordRight => app.input_word_right(),
         Action::HistoryPrev => app.history_prev(),
         Action::HistoryNext => app.history_next(),
-        // `handle_action` routes only the actions above here. Panicking rather
-        // than ignoring keeps a future mis-routing loud instead of silently
-        // making a key press do nothing.
-        other => unreachable!("{other:?} is not routed to handle_editing"),
+        other => error!("{other:?} is not routed to handle_editing"),
     }
 }
 
@@ -683,16 +682,13 @@ async fn handle_message_action(
     match action {
         Action::Reply => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(ConversationRef::Channel {
-                    ref team_id,
-                    ref channel_id,
-                }) = app.active
-                {
-                    if let Some(idx) = app.selected_message {
+                // Only channels have a reply resource; a chat reply is just a
+                // message.
+                if let Some(conv @ ConversationRef::Channel { .. }) = app.active.clone() {
+                    if let Some(idx) = app.selected_index() {
                         if let Some(parent_id) = app.resolve_parent_message_id(idx) {
                             app.reply_context = Some(ReplyContext {
-                                team_id: team_id.clone(),
-                                channel_id: channel_id.clone(),
+                                conv,
                                 message_id: parent_id,
                             });
                             app.mode = AppMode::Input;
@@ -709,9 +705,7 @@ async fn handle_message_action(
         }
         Action::EditMessage => {
             if app.mode == AppMode::MessageSelect {
-                // Bounds-checked: a selection can outlive the list it indexes
-                // when a reload replaces a paged-in history with one page.
-                if let Some(idx) = app.selected_message.filter(|i| *i < app.messages.len()) {
+                if let Some(idx) = app.selected_index() {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
                             // The edit is sent straight back as the new body, so
@@ -744,7 +738,7 @@ async fn handle_message_action(
                     app.status_message = Some("Subscription removed".into());
                 }
             } else if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message.filter(|i| *i < app.messages.len()) {
+                if let Some(idx) = app.selected_index() {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
                             match client.delete_message(&resource_path).await {
@@ -771,7 +765,7 @@ async fn handle_message_action(
         }
         Action::YankMessage => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     // A message with no body renders as an empty string; writing
                     // that as OSC 52 clears the clipboard instead of copying.
                     if let Some(content) = app.displayed_text(idx).filter(|c| !c.is_empty()) {
@@ -791,7 +785,7 @@ async fn handle_message_action(
         }
         Action::OpenUrl => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     if let Some(content) = app.message_text(idx) {
                         let urls = extract_urls(&content);
                         if urls.is_empty() {
@@ -825,7 +819,7 @@ async fn handle_message_action(
             if app.mode != AppMode::MessageSelect {
                 return;
             }
-            if let Some(msg) = app.selected_message.and_then(|i| app.messages.get(i)) {
+            if let Some(msg) = app.selected_index().map(|i| &app.messages[i]) {
                 let att = msg.attachments.iter().find_map(|a| a.content_url.as_ref());
                 if let Some(url) = att {
                     match open_external(url) {
@@ -837,10 +831,7 @@ async fn handle_message_action(
                 }
             }
         }
-        // `handle_action` routes only the actions above here. Panicking rather
-        // than ignoring keeps a future mis-routing loud instead of silently
-        // making a key press do nothing.
-        other => unreachable!("{other:?} is not routed to handle_message_action"),
+        other => error!("{other:?} is not routed to handle_message_action"),
     }
 }
 
@@ -881,7 +872,7 @@ async fn handle_overlay_action(
                 }
                 app.close_overlay();
             } else if app.mode == AppMode::ReactionPicker {
-                if let Some(msg_idx) = app.selected_message {
+                if let Some(msg_idx) = app.selected_index() {
                     let (emoji, _) = REACTION_TYPES[app.reaction_index];
                     if let Some(resource_path) = app.message_resource_path(msg_idx) {
                         if let Err(e) = client.set_reaction(&resource_path, emoji).await {
@@ -962,10 +953,7 @@ async fn handle_overlay_action(
                 app.open_overlay(AppMode::Debug);
             }
         }
-        // `handle_action` routes only the actions above here. Panicking rather
-        // than ignoring keeps a future mis-routing loud instead of silently
-        // making a key press do nothing.
-        other => unreachable!("{other:?} is not routed to handle_overlay_action"),
+        other => error!("{other:?} is not routed to handle_overlay_action"),
     }
 }
 
@@ -987,8 +975,7 @@ async fn handle_send(app: &mut App, client: &GraphClient) {
                     Err(e) => app.status_message = Some(format!("Edit failed: {e}")),
                 }
             } else if let Some(ctx) = app.reply_context.take() {
-                let conv = ConversationRef::channel(&ctx.team_id, &ctx.channel_id);
-                match client.send_reply(&conv, &ctx.message_id, &text).await {
+                match client.send_reply(&ctx.conv, &ctx.message_id, &text).await {
                     Ok(_) => app.total_messages_sent += 1,
                     Err(e) => app.status_message = Some(format!("Reply failed: {e}")),
                 }
@@ -1107,6 +1094,7 @@ async fn switch_conversation(
     // Clear unread for the conversation we're switching to.
     app.clear_unread(conversation.id());
 
+    let conv = conversation.clone();
     app.active = Some(conversation);
     app.clear_messages();
     app.message_scroll = 0;
@@ -1119,42 +1107,32 @@ async fn switch_conversation(
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
-    let loaded = match app.active.clone() {
-        Some(conv) => Some((client.list_messages(&conv).await, conv)),
-        None => None,
-    };
-
-    if let Some((result, conv)) = loaded {
-        let kind = conv.kind();
-        match result {
-            Ok((msgs, next_link)) => {
-                let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                debug!(
-                    "Loaded {} {kind} messages, {with_reactions} with reactions",
-                    msgs.len()
-                );
-                app.set_messages(msgs);
-                app.messages_next_link = next_link;
-            }
-            Err(e) => {
-                app.status_message = Some(format!("Failed to load messages: {e}"));
-            }
+    let kind = conv.kind();
+    match client.list_messages(&conv).await {
+        Ok((msgs, next_link)) => {
+            let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
+            debug!(
+                "Loaded {} {kind} messages, {with_reactions} with reactions",
+                msgs.len()
+            );
+            app.set_messages(msgs);
+            app.messages_next_link = next_link;
         }
-
-        // Subscribe in background — don't block the UI.
-        if let Some(target) = app
-            .active
-            .as_ref()
-            .map(ConversationRef::subscription_target)
-        {
-            let sub_client = app.graph_client.as_ref().unwrap().clone();
-            let sub_mgr = Arc::clone(sub_manager);
-            tokio::spawn(async move {
-                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
-                    info!("Failed to subscribe to {kind} messages: {e}");
-                }
-            });
+        Err(e) => {
+            app.status_message = Some(format!("Failed to load messages: {e}"));
         }
+    }
+
+    // Subscribe in background — don't block the UI.
+    {
+        let target = conv.subscription_target();
+        let sub_client = app.graph_client.as_ref().unwrap().clone();
+        let sub_mgr = Arc::clone(sub_manager);
+        tokio::spawn(async move {
+            if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
+                info!("Failed to subscribe to {kind} messages: {e}");
+            }
+        });
     }
 
     app.loading = false;
@@ -1345,12 +1323,21 @@ async fn handle_webhook_notification(
     // deserialize successfully and splice in something that is not a message
     // from a conversation that is not open. A deletion cannot be fetched at all.
     // Everything else falls back to the full page, which is always correct.
-    match notification.target() {
-        Some(target) if !notification.is_deleted() && app.active.as_ref() == Some(&target.conv) => {
-            ActiveUpdate::Message(target.message_path())
-        }
-        _ => ActiveUpdate::Reload,
+    let Some(target) = notification.target() else {
+        return ActiveUpdate::Reload;
+    };
+    if notification.is_deleted() || app.active.as_ref() != Some(&target.conv) {
+        return ActiveUpdate::Reload;
     }
+    // A reply that is not already loaded needs the thread ordering only a full
+    // page gives, so `upsert_message` would reject it. Reload without spending
+    // the round trip first — in a channel this is the common case, since every
+    // new reply arrives this way.
+    let is_loaded = app.messages.iter().any(|m| m.id == target.message_id);
+    if target.reply_to.is_some() && !is_loaded {
+        return ActiveUpdate::Reload;
+    }
+    ActiveUpdate::Message(target.message_path())
 }
 
 /// Fetch the messages the notifications point at and splice them in.

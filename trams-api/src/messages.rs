@@ -54,7 +54,7 @@ impl GraphClient {
     }
 
     /// Flatten: each top-level message followed by its replies sorted by time.
-    pub(crate) fn flatten_channel_messages(messages: Vec<Message>) -> Vec<Message> {
+    fn flatten_channel_messages(messages: Vec<Message>) -> Vec<Message> {
         let mut all_messages = Vec::with_capacity(messages.len());
         for mut msg in messages {
             let mut replies = std::mem::take(&mut msg.replies);

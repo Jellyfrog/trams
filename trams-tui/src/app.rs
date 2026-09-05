@@ -43,8 +43,11 @@ pub enum AppMode {
 
 /// Context for replying to a thread.
 pub struct ReplyContext {
-    pub team_id: String,
-    pub channel_id: String,
+    /// The conversation the reply is addressed to, snapshotted when the reply
+    /// was started so switching away mid-compose still sends it to the right
+    /// place. Holding the ref rather than loose ids keeps the reply addressed
+    /// by the same type as everything else.
+    pub conv: ConversationRef,
     pub message_id: String,
 }
 
@@ -423,13 +426,19 @@ impl App {
     /// the end of a list that shrank under it.
     fn invalidate_message_indices(&mut self) {
         self.message_rows.clear();
-        match self.selected_message {
-            Some(_) if self.messages.is_empty() => self.selected_message = None,
-            Some(sel) if sel >= self.messages.len() => {
-                self.selected_message = Some(self.messages.len() - 1);
-            }
-            _ => {}
+        if let Some(sel) = self.selected_message {
+            // No last slot means no list left to select in.
+            self.selected_message = self.messages.len().checked_sub(1).map(|last| sel.min(last));
         }
+    }
+
+    /// The selected message's index, if one is selected and still in range.
+    ///
+    /// Every caller that indexes `messages` from the selection goes through
+    /// this, so a selection that outlived the list it points into resolves to
+    /// `None` rather than an out-of-bounds index.
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected_message.filter(|i| *i < self.messages.len())
     }
 
     /// Install a freshly fetched workspace and rebuild the sidebar.

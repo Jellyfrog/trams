@@ -25,17 +25,20 @@ mod target_repr {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use trams_api::ConversationRef;
 
-    #[derive(Serialize, Deserialize)]
+    /// Accepts the typed fields and the legacy packed `id`. Deserialize only:
+    /// serializing goes through `ConversationRef`'s own derive, so the stored
+    /// shape cannot drift from the type.
+    #[derive(Deserialize)]
     struct Repr {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         kind: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         team_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         channel_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         chat_id: Option<String>,
     }
 
@@ -43,33 +46,11 @@ mod target_repr {
         target: &Option<ConversationRef>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let repr = match target {
-            Some(ConversationRef::Channel {
-                team_id,
-                channel_id,
-            }) => Repr {
-                kind: Some("channel".into()),
-                id: None,
-                team_id: Some(team_id.clone()),
-                channel_id: Some(channel_id.clone()),
-                chat_id: None,
-            },
-            Some(ConversationRef::Chat { chat_id }) => Repr {
-                kind: Some("chat".into()),
-                id: None,
-                team_id: None,
-                channel_id: None,
-                chat_id: Some(chat_id.clone()),
-            },
-            None => Repr {
-                kind: None,
-                id: None,
-                team_id: None,
-                channel_id: None,
-                chat_id: None,
-            },
-        };
-        repr.serialize(serializer)
+        match target {
+            Some(conv) => conv.serialize(serializer),
+            // Flattens to no fields at all, which `deserialize` reads back as None.
+            None => serializer.collect_map(std::iter::empty::<(&str, &str)>()),
+        }
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(

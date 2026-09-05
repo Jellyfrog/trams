@@ -78,25 +78,18 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let Built {
         items,
         overlays,
-        item_layout,
+        item_heights,
+        owners,
         selected_item,
     } = build_items(app, inner_width);
 
-    let item_heights: Vec<usize> = item_layout.iter().map(|(h, _)| *h).collect();
     let total_lines: usize = item_heights.iter().sum();
-    let (items_offset, _) = scroll_offsets(
+    let items_offset = scroll_offsets(
         &item_heights,
         visible_height,
         app.message_scroll,
         app.newest_bottom,
     );
-
-    app.at_oldest_message = if app.newest_bottom {
-        items_offset <= loading_more_offset
-    } else {
-        let max_offset = total_lines.saturating_sub(visible_height);
-        app.message_scroll >= max_offset && total_lines > visible_height
-    };
 
     let mut state = ListState::default();
     state.select(selected_item);
@@ -106,14 +99,22 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // `List` rewrites the offset to keep the selected item on screen, so the
     // frame just drawn may not start where `scroll_offsets` said. Read back the
-    // offset it settled on: the row map and the image overlays both have to
+    // offset it settled on: everything derived from the frame — the row map, the
+    // image overlays, and whether the oldest message is in view — has to
     // describe the frame that was actually drawn, not the one we asked for.
     let drawn_offset = state.offset().min(item_heights.len().saturating_sub(1));
     let lines_scrolled: usize = item_heights[..drawn_offset].iter().sum();
 
+    app.at_oldest_message = if app.newest_bottom {
+        drawn_offset <= loading_more_offset
+    } else {
+        let max_offset = total_lines.saturating_sub(visible_height);
+        app.message_scroll >= max_offset && total_lines > visible_height
+    };
+
     // Publish the exact screen-row -> message mapping so clicks land on the
     // message actually under the cursor, whatever its height.
-    app.message_rows = visible_rows(&item_layout, drawn_offset, visible_height);
+    app.message_rows = visible_rows(&item_heights, &owners, drawn_offset, visible_height);
 
     render_image_overlays(
         frame,
@@ -139,12 +140,12 @@ struct Built {
     items: Vec<ListItem<'static>>,
     /// Image placeholders to draw over once the list is rendered.
     overlays: Vec<ImageOverlay>,
-    /// Per item: its rendered height in lines, and the original message index
-    /// that owns it (`None` for separators and the spinner).
-    ///
-    /// One vec rather than two, so an item cannot be added without its owner
-    /// and silently misattribute every click below it.
-    item_layout: Vec<(usize, Option<usize>)>,
+    /// Rendered height of each item, in lines.
+    item_heights: Vec<usize>,
+    /// Original message index owning each item (`None` for separators and the
+    /// spinner). Built by unzipping one paired vec, so an item cannot be added
+    /// without its owner and silently misattribute every click below it.
+    owners: Vec<Option<usize>>,
     /// Item index of the selected message, if any.
     selected_item: Option<usize>,
 }
@@ -171,25 +172,20 @@ fn build_items(app: &App, inner_width: u16) -> Built {
     };
 
     let mut overlays: Vec<ImageOverlay> = Vec::new();
-    let mut items: Vec<ListItem> = Vec::new();
-    let mut owners: Vec<Option<usize>> = Vec::new();
+    // Each item paired with the message index that owns it, so the two cannot
+    // drift apart; unzipped once at the end.
+    let mut rows: Vec<(ListItem<'static>, Option<usize>)> = Vec::new();
     let mut selected_item = None;
-
-    let mut push = |items: &mut Vec<ListItem<'static>>, item, owner| {
-        items.push(item);
-        owners.push(owner);
-    };
 
     // If loading more messages, insert a spinner at the top (oldest end).
     if app.loading_more {
-        push(
-            &mut items,
+        rows.push((
             ListItem::new(Line::from(Span::styled(
                 "Loading older messages...",
                 Style::default().fg(Color::Yellow),
             ))),
             None,
-        );
+        ));
     }
 
     // Hoisted out of the loop: it cannot change within one frame, and resolving
@@ -198,10 +194,10 @@ fn build_items(app: &App, inner_width: u16) -> Built {
     let mut prev_date: Option<chrono::NaiveDate> = None;
     for (orig_idx, msg, hidden_count) in visible.iter() {
         if let Some(sep) = date_separator(msg, &mut prev_date, today, inner_width) {
-            push(&mut items, sep, None);
+            rows.push((sep, None));
         }
 
-        let item_index = items.len();
+        let item_index = rows.len();
         if app.selected_message == Some(*orig_idx) {
             selected_item = Some(item_index);
         }
@@ -213,15 +209,17 @@ fn build_items(app: &App, inner_width: u16) -> Built {
             item_index,
             &mut overlays,
         );
-        push(&mut items, item, Some(*orig_idx));
+        rows.push((item, Some(*orig_idx)));
     }
 
-    let item_layout = items.iter().map(|item| item.height()).zip(owners).collect();
+    let (items, owners): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let item_heights = items.iter().map(ListItem::height).collect();
 
     Built {
         items,
         overlays,
-        item_layout,
+        item_heights,
+        owners,
         selected_item,
     }
 }
@@ -524,18 +522,20 @@ fn reaction_line(msg: &Message, indent: &str) -> Option<Line<'static>> {
     Some(Line::from(spans))
 }
 
-/// Where the viewport starts, as an item index and the number of lines above it.
+/// The item index the viewport starts on.
 ///
-/// Pure arithmetic over the item heights, so it can be tested on its own.
+/// Pure arithmetic over the item heights, so it can be tested on its own. The
+/// lines above that item are its prefix sum, which the caller computes from the
+/// offset the widget actually used.
 fn scroll_offsets(
     item_heights: &[usize],
     visible_height: usize,
     scroll: usize,
     newest_bottom: bool,
-) -> (usize, usize) {
+) -> usize {
     let total_lines: usize = item_heights.iter().sum();
     if total_lines <= visible_height {
-        return (0, 0);
+        return 0;
     }
 
     if newest_bottom {
@@ -555,11 +555,7 @@ fn scroll_offsets(
         // An item taller than the viewport fits nowhere, so the loop breaks on
         // its first step and leaves the offset past the end of the list. Show
         // that item clipped rather than scrolling off the list entirely.
-        if idx == item_heights.len() {
-            idx -= 1;
-            acc = item_heights[idx];
-        }
-        (idx, total_lines - acc)
+        idx.min(item_heights.len() - 1)
     } else {
         let max_offset = total_lines.saturating_sub(visible_height);
         let offset = max_offset.min(scroll);
@@ -572,7 +568,7 @@ fn scroll_offsets(
             lines += h;
             items_offset += 1;
         }
-        (items_offset, lines)
+        items_offset
     }
 }
 
@@ -587,24 +583,27 @@ fn scroll_offsets(
 /// message that is not on screen. The exception is the item at the offset,
 /// which `List` shows (clipped) even when it is taller than the pane.
 fn visible_rows(
-    item_layout: &[(usize, Option<usize>)],
+    item_heights: &[usize],
+    owners: &[Option<usize>],
     items_offset: usize,
     visible_height: usize,
 ) -> Vec<Option<usize>> {
     let mut rows = vec![None; visible_height];
     let mut screen_row = 0usize;
-    for (i, &(height, owner)) in item_layout.iter().enumerate().skip(items_offset) {
-        let fits = screen_row + height <= visible_height;
-        if !fits && i > items_offset {
+    for (i, (&height, &owner)) in item_heights
+        .iter()
+        .zip(owners)
+        .enumerate()
+        .skip(items_offset)
+    {
+        if screen_row + height > visible_height && i > items_offset {
             break;
         }
-        for _ in 0..height {
-            if screen_row >= visible_height {
-                return rows;
-            }
-            rows[screen_row] = owner;
-            screen_row += 1;
-        }
+        // `min` clips the item at the offset, which `List` draws even when it is
+        // taller than the pane.
+        let end = (screen_row + height).min(visible_height);
+        rows[screen_row..end].fill(owner);
+        screen_row = end;
     }
     rows
 }
@@ -783,33 +782,34 @@ mod tests {
 
     #[test]
     fn no_scroll_when_content_fits() {
-        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 0, true), (0, 0));
-        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 5, false), (0, 0));
+        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 0, true), 0);
+        assert_eq!(scroll_offsets(&[3, 2, 4], 20, 5, false), 0);
     }
 
     #[test]
     fn newest_bottom_anchors_to_the_last_line() {
         // 4 items of 3 lines = 12 lines in a 6-line viewport: the last two fit.
         let heights = [3, 3, 3, 3];
-        assert_eq!(scroll_offsets(&heights, 6, 0, true), (2, 6));
+        assert_eq!(scroll_offsets(&heights, 6, 0, true), 2);
         // Scrolling back by one item's worth reveals the item above it.
-        assert_eq!(scroll_offsets(&heights, 6, 3, true), (1, 3));
+        assert_eq!(scroll_offsets(&heights, 6, 3, true), 1);
     }
 
     #[test]
     fn oldest_first_advances_by_whole_items() {
         let heights = [3, 3, 3, 3];
-        assert_eq!(scroll_offsets(&heights, 6, 0, false), (0, 0));
-        assert_eq!(scroll_offsets(&heights, 6, 3, false), (1, 3));
+        assert_eq!(scroll_offsets(&heights, 6, 0, false), 0);
+        assert_eq!(scroll_offsets(&heights, 6, 3, false), 1);
         // Scroll past the end clamps to the last full screen.
-        assert_eq!(scroll_offsets(&heights, 6, 99, false), (2, 6));
+        assert_eq!(scroll_offsets(&heights, 6, 99, false), 2);
     }
 
     #[test]
     fn rows_map_to_the_message_drawn_on_them() {
         // A separator (None) then two messages of differing height.
-        let layout = [(1, None), (2, Some(7)), (4, Some(9))];
-        let rows = visible_rows(&layout, 0, 7);
+        let heights = [1, 2, 4];
+        let owners = [None, Some(7), Some(9)];
+        let rows = visible_rows(&heights, &owners, 0, 7);
         assert_eq!(
             rows,
             vec![
@@ -826,14 +826,15 @@ mod tests {
 
     #[test]
     fn rows_start_at_the_item_the_viewport_starts_on() {
-        let layout = [(1, None), (2, Some(7)), (4, Some(9))];
+        let heights = [1, 2, 4];
+        let owners = [None, Some(7), Some(9)];
         // Scrolled past the separator and the first message.
-        assert_eq!(visible_rows(&layout, 2, 4), vec![Some(9); 4]);
+        assert_eq!(visible_rows(&heights, &owners, 2, 4), vec![Some(9); 4]);
     }
 
     #[test]
     fn rows_are_padded_when_content_is_short() {
-        let rows = visible_rows(&[(2, Some(1))], 0, 5);
+        let rows = visible_rows(&[2], &[Some(1)], 0, 5);
         assert_eq!(rows, vec![Some(1), Some(1), None, None, None]);
     }
 
@@ -842,9 +843,10 @@ mod tests {
         // `List` skips an item that does not fit in the remaining height, so the
         // rows it would have covered are blank. Mapping them anyway would hand a
         // click on empty space to a message that is not on screen.
-        let layout = [(3, Some(0)), (3, Some(1)), (3, Some(2))];
+        let heights = [3, 3, 3];
+        let owners = [Some(0), Some(1), Some(2)];
         assert_eq!(
-            visible_rows(&layout, 0, 7),
+            visible_rows(&heights, &owners, 0, 7),
             vec![
                 Some(0),
                 Some(0),
@@ -861,8 +863,7 @@ mod tests {
     fn the_first_item_is_mapped_even_when_taller_than_the_pane() {
         // `List` draws the item at the offset clipped rather than nothing at
         // all, so its visible rows are still clickable.
-        let layout = [(10, Some(4))];
-        assert_eq!(visible_rows(&layout, 0, 3), vec![Some(4); 3]);
+        assert_eq!(visible_rows(&[10], &[Some(4)], 0, 3), vec![Some(4); 3]);
     }
 
     #[test]
@@ -871,11 +872,11 @@ mod tests {
         // used to leave the offset past the end of the list — which blanks the
         // pane and makes every row unclickable.
         let heights = [3, 20];
-        let (items_offset, lines_scrolled) = scroll_offsets(&heights, 10, 0, true);
+        let items_offset = scroll_offsets(&heights, 10, 0, true);
         assert!(items_offset < heights.len());
-        assert_eq!((items_offset, lines_scrolled), (1, 3));
+        assert_eq!(items_offset, 1);
 
         // Same when it is the only item.
-        assert_eq!(scroll_offsets(&[41], 17, 0, true), (0, 0));
+        assert_eq!(scroll_offsets(&[41], 17, 0, true), 0);
     }
 }

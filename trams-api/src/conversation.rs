@@ -114,30 +114,28 @@ impl NotificationTarget {
             .map(parse_segment)
             .collect();
 
-        let named = |i: usize, name: &str| -> Option<String> {
-            let (seg_name, key) = segments.get(i)?;
-            (*seg_name == name).then_some(key.clone()).flatten()
-        };
-
-        match segments.len() {
-            // chats('c')/messages('m')
-            2 => Some(Self {
-                conv: ConversationRef::chat(named(0, "chats")?),
-                message_id: named(1, "messages")?,
+        // One pattern per resource shape: the segment count, the segment names
+        // and the presence of every key are all checked by the match itself.
+        match segments.as_slice() {
+            [("chats", Some(chat)), ("messages", Some(id))] => Some(Self {
+                conv: ConversationRef::chat(chat.as_str()),
+                message_id: id.clone(),
                 reply_to: None,
             }),
-            // teams('t')/channels('c')/messages('m')
-            3 => Some(Self {
-                conv: ConversationRef::channel(named(0, "teams")?, named(1, "channels")?),
-                message_id: named(2, "messages")?,
-                reply_to: None,
-            }),
-            // teams('t')/channels('c')/messages('p')/replies('m')
-            4 => Some(Self {
-                conv: ConversationRef::channel(named(0, "teams")?, named(1, "channels")?),
-                message_id: named(3, "replies")?,
-                reply_to: Some(named(2, "messages")?),
-            }),
+            [("teams", Some(team)), ("channels", Some(channel)), ("messages", Some(id))] => {
+                Some(Self {
+                    conv: ConversationRef::channel(team.as_str(), channel.as_str()),
+                    message_id: id.clone(),
+                    reply_to: None,
+                })
+            }
+            [("teams", Some(team)), ("channels", Some(channel)), ("messages", Some(parent)), ("replies", Some(id))] => {
+                Some(Self {
+                    conv: ConversationRef::channel(team.as_str(), channel.as_str()),
+                    message_id: id.clone(),
+                    reply_to: Some(parent.clone()),
+                })
+            }
             _ => None,
         }
     }
@@ -181,11 +179,9 @@ impl crate::GraphClient {
             ConversationRef::Channel { .. } => "?$top=50&$expand=replies",
             ConversationRef::Chat { .. } => "?$top=50",
         };
-        let resp: crate::models::GraphResponse<Message> = self
-            .get(&format!("{}{query}", conv.messages_path()))
-            .await?;
-        let next_link = resp.next_link;
-        Ok((Self::flatten_channel_messages(resp.value), next_link))
+        // Same fetch-flatten-paginate as any later page.
+        self.load_more_messages(&format!("{}{query}", conv.messages_path()))
+            .await
     }
 
     /// Post a new message to a conversation.
