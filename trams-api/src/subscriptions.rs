@@ -3,6 +3,7 @@ use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
 use crate::client::GraphClient;
+use crate::conversation::ConversationRef;
 use crate::error::Result;
 use crate::models::{ChangeNotification, Subscription};
 
@@ -18,16 +19,13 @@ pub enum LifecycleEvent {
 }
 
 /// Identifies what resource a subscription is for.
+///
+/// A per-conversation subscription addresses exactly the message collection
+/// `ConversationRef` addresses, so it holds one rather than restating its ids.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
-    ChannelMessages {
-        team_id: String,
-        channel_id: String,
-    },
-    /// Per-chat subscription for messages in a specific chat.
-    ChatMessages {
-        chat_id: String,
-    },
+    /// Messages in one channel or chat.
+    Conversation(ConversationRef),
     /// User-level subscription for all chats the authenticated user is part of.
     UserChats,
 }
@@ -35,18 +33,14 @@ pub enum SubscriptionTarget {
 impl SubscriptionTarget {
     fn resource(&self) -> String {
         match self {
-            Self::ChannelMessages {
-                team_id,
-                channel_id,
-            } => format!("/teams/{team_id}/channels/{channel_id}/messages"),
-            Self::ChatMessages { chat_id } => format!("/chats/{chat_id}/messages"),
+            Self::Conversation(conv) => conv.messages_path(),
             Self::UserChats => "/me/chats".to_string(),
         }
     }
 
     fn change_type(&self) -> &str {
         match self {
-            Self::ChannelMessages { .. } | Self::ChatMessages { .. } => "created,updated",
+            Self::Conversation(_) => "created,updated",
             Self::UserChats => "created,updated,deleted",
         }
     }
@@ -54,11 +48,11 @@ impl SubscriptionTarget {
     fn expiration_duration(&self) -> Duration {
         match self {
             // Max for chatMessage basic notifications is 4320 min (3 days).
-            Self::ChannelMessages { .. } => Duration::hours(3),
-            // Per-chat message subscriptions also max at 60 min.
-            Self::ChatMessages { .. } => Duration::minutes(55),
-            // Max for chat resources is 60 minutes.
-            Self::UserChats => Duration::minutes(55),
+            Self::Conversation(ConversationRef::Channel { .. }) => Duration::hours(3),
+            // Per-chat message subscriptions max at 60 min, as do chat resources.
+            Self::Conversation(ConversationRef::Chat { .. }) | Self::UserChats => {
+                Duration::minutes(55)
+            }
         }
     }
 }

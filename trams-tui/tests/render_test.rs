@@ -4,9 +4,7 @@ use trams_api::models::{
     MessageBody, MessageFrom, Team, User, UserIdentity,
 };
 use trams_api::ConversationRef;
-use trams_tui::capture::{
-    self, CapturedConversation, CapturedState, CapturedTarget, CapturedTeamNode,
-};
+use trams_tui::capture::{self, CapturedConversation, CapturedState, CapturedTeamNode};
 
 /// Build a minimal `Message` with required fields.
 fn make_message(id: &str, sender_name: &str, body_text: &str, timestamp: &str) -> Message {
@@ -63,10 +61,10 @@ fn make_channel_conv(
     messages: Vec<Message>,
 ) -> CapturedConversation {
     CapturedConversation {
-        target: CapturedTarget::Channel {
-            team_id: team_id.to_string(),
-            channel_id: chan_id.to_string(),
-        },
+        target: Some(ConversationRef::channel(
+            team_id.to_string(),
+            chan_id.to_string(),
+        )),
         name: name.to_string(),
         messages,
     }
@@ -351,10 +349,7 @@ fn capture_state_round_trip() {
     }];
 
     let conv = CapturedConversation {
-        target: CapturedTarget::Channel {
-            team_id: "t1".to_string(),
-            channel_id: "c1".to_string(),
-        },
+        target: Some(ConversationRef::channel("t1".to_string(), "c1".to_string())),
         name: "general".to_string(),
         messages: vec![make_message(
             "msg-1",
@@ -391,8 +386,8 @@ fn capture_state_round_trip() {
     );
     assert_eq!(restored.conversations.len(), state.conversations.len());
     assert_eq!(
-        restored.conversations[0].target.to_conversation(),
-        state.conversations[0].target.to_conversation()
+        restored.conversations[0].target.clone().unwrap(),
+        state.conversations[0].target.clone().unwrap()
     );
     assert_eq!(restored.conversations[0].name, state.conversations[0].name);
     assert_eq!(
@@ -584,7 +579,10 @@ fn anonymize_scrambles_pii() {
     );
 
     // Structural fields should be preserved.
-    assert_eq!(state.conversations[0].target.kind(), "channel");
+    assert_eq!(
+        state.conversations[0].target.as_ref().unwrap().kind(),
+        "channel"
+    );
     assert_eq!(
         state.conversations[0].messages[0].message_type,
         Some("message".to_string())
@@ -613,11 +611,11 @@ fn legacy_fixture_format_still_loads() {
 
     let state: CapturedState = serde_json::from_str(legacy).unwrap();
     assert_eq!(
-        state.conversations[0].target.to_conversation(),
+        state.conversations[0].target.clone().unwrap(),
         ConversationRef::channel("t1", "c1")
     );
     assert_eq!(
-        state.conversations[1].target.to_conversation(),
+        state.conversations[1].target.clone().unwrap(),
         ConversationRef::chat("19:abc@thread.v2")
     );
 }
@@ -638,7 +636,46 @@ fn typed_fixture_round_trips() {
 
     let restored: CapturedState = serde_json::from_str(&json).unwrap();
     assert_eq!(
-        restored.conversations[0].target.to_conversation(),
+        restored.conversations[0].target.clone().unwrap(),
         ConversationRef::channel("t1", "c1")
     );
+}
+
+#[test]
+fn one_unreadable_conversation_does_not_fail_the_whole_fixture() {
+    // A fixture is often hand-edited or written by a different version. An entry
+    // whose target cannot be understood loses only itself: the rest of the file
+    // is still worth rendering.
+    let mixed = r#"{
+        "user": {"id": "u1", "displayName": "Test User"},
+        "teams": [],
+        "chats": [],
+        "conversations": [
+            {"kind": "meeting", "id": "whatever", "name": "Unknown kind", "messages": []},
+            {"kind": "channel", "id": "nocolon", "name": "Malformed id", "messages": []},
+            {"kind": "channel", "team_id": "t1", "channel_id": "c1", "name": "Good", "messages": []}
+        ]
+    }"#;
+
+    let state: CapturedState = serde_json::from_str(mixed).expect("fixture still loads");
+    assert_eq!(state.conversations.len(), 3);
+    assert_eq!(state.conversations[0].target, None);
+    assert_eq!(state.conversations[1].target, None);
+    assert_eq!(
+        state.conversations[2].target,
+        Some(ConversationRef::channel("t1", "c1"))
+    );
+    // The names and messages of the unreadable entries survive.
+    assert_eq!(state.conversations[0].name, "Unknown kind");
+}
+
+#[test]
+fn an_unreadable_target_leaves_no_conversation_open() {
+    let state: CapturedState = serde_json::from_str(
+        r#"{"user": {"id": "u1"}, "teams": [], "chats": [],
+            "conversations": [{"kind": "meeting", "name": "x", "messages": []}]}"#,
+    )
+    .unwrap();
+    let app = state.into_app(0);
+    assert_eq!(app.active, None);
 }

@@ -1,4 +1,5 @@
 use trams_api::models::*;
+use trams_api::ConversationRef;
 
 #[test]
 fn deserialize_user() {
@@ -305,37 +306,54 @@ fn deserialize_message_from_application() {
 }
 
 #[test]
-fn notification_resource_path_converts_odata_keys() {
+fn notification_target_converts_odata_keys() {
     let json = r#"{
         "subscriptionId": "sub-1",
         "changeType": "created",
         "resource": "chats('19:abc@thread.v2')/messages('1700000000000')"
     }"#;
     let notif: ChangeNotification = serde_json::from_str(json).unwrap();
+    let target = notif.target().unwrap();
+    assert_eq!(target.conv, ConversationRef::chat("19:abc@thread.v2"));
     assert_eq!(
-        notif.resource_path().as_deref(),
-        Some("/chats/19:abc@thread.v2/messages/1700000000000")
+        target.message_path(),
+        "/chats/19:abc@thread.v2/messages/1700000000000"
     );
     assert!(!notif.is_deleted());
 }
 
 #[test]
-fn notification_resource_path_handles_channel_messages() {
+fn notification_target_handles_channel_messages() {
     let json = r#"{
         "resource": "teams('t-1')/channels('c-1')/messages('m-1')",
         "changeType": "updated"
     }"#;
     let notif: ChangeNotification = serde_json::from_str(json).unwrap();
+    let target = notif.target().unwrap();
+    assert_eq!(target.conv, ConversationRef::channel("t-1", "c-1"));
     assert_eq!(
-        notif.resource_path().as_deref(),
-        Some("/teams/t-1/channels/c-1/messages/m-1")
+        target.message_path(),
+        "/teams/t-1/channels/c-1/messages/m-1"
     );
 }
 
 #[test]
-fn notification_resource_path_absent_or_deleted() {
+fn notification_target_rejects_a_chat_resource() {
+    // A /me/chats notification names the chat, not a message. `Message` needs
+    // only an `id`, so fetching this path would deserialize the Chat object into
+    // a bodyless Message and splice a phantom row into the open conversation.
+    let notif: ChangeNotification = serde_json::from_str(
+        r#"{"resource": "chats('19:abc@thread.v2')", "changeType": "updated",
+            "resourceData": {"id": "19:abc@thread.v2"}}"#,
+    )
+    .unwrap();
+    assert!(notif.target().is_none());
+}
+
+#[test]
+fn notification_target_absent_or_deleted() {
     let none: ChangeNotification = serde_json::from_str(r#"{"changeType": "created"}"#).unwrap();
-    assert_eq!(none.resource_path(), None);
+    assert!(none.target().is_none());
 
     let deleted: ChangeNotification = serde_json::from_str(
         r#"{"resource": "chats('c')/messages('m')", "changeType": "deleted"}"#,

@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::NotificationTarget;
+
 /// Wrapper for paginated Graph API responses.
 #[derive(Debug, Deserialize)]
 pub struct GraphResponse<T> {
@@ -223,28 +225,13 @@ pub struct ResourceData {
 }
 
 impl ChangeNotification {
-    /// The changed resource as a REST path, e.g. `/chats/19:x/messages/42`.
+    /// The single message this notification names, if it names one.
     ///
-    /// Notifications address resources in OData form — `chats('19:x')/messages('42')`
-    /// — which the REST endpoints do not accept.
-    pub fn resource_path(&self) -> Option<String> {
-        let resource = self.resource.as_deref()?.trim_matches('/');
-        if resource.is_empty() {
-            return None;
-        }
-        let mut out = String::with_capacity(resource.len() + 1);
-        for segment in resource.split('/') {
-            out.push('/');
-            match segment.split_once('(') {
-                Some((name, key)) => {
-                    out.push_str(name);
-                    out.push('/');
-                    out.push_str(key.trim_end_matches(')').trim_matches('\''));
-                }
-                None => out.push_str(segment),
-            }
-        }
-        Some(out)
+    /// `None` for anything that is not one message — a `/me/chats` notification
+    /// addresses the *chat* — so the caller reloads instead of fetching a
+    /// resource that is not a message.
+    pub fn target(&self) -> Option<NotificationTarget> {
+        NotificationTarget::parse(self.resource.as_deref()?)
     }
 
     /// Whether this notification reports a deletion, which cannot be fetched.

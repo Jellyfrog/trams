@@ -1,6 +1,7 @@
 use std::fs;
 
 use clap::Parser;
+use trams_api::ConversationRef;
 use trams_tui::capture::{self, CapturedState};
 
 #[derive(Parser)]
@@ -44,7 +45,7 @@ fn main() {
         for (i, conv) in state.conversations.iter().enumerate() {
             println!(
                 "  [{i}] ({}) {} — {} messages",
-                conv.target.kind(),
+                conv.target.as_ref().map_or("?", ConversationRef::kind),
                 conv.name,
                 conv.messages.len()
             );
@@ -66,7 +67,7 @@ fn main() {
                 for (i, c) in state.conversations.iter().enumerate() {
                     eprintln!(
                         "  [{i}] ({}) {} — {} messages",
-                        c.target.kind(),
+                        c.target.as_ref().map_or("?", ConversationRef::kind),
                         c.name,
                         c.messages.len()
                     );
