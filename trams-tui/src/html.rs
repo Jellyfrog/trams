@@ -26,7 +26,18 @@ pub fn strip_tags(input: &str) -> String {
     out
 }
 
-/// Render a message body as plain text: tags dropped, entities decoded.
+/// A message body as editable plain text: tags dropped, entities decoded.
+///
+/// This is what an edit starts from. `to_display_text` is a *rendering* — it
+/// synthesizes bullets for `<li>`, recovers `<img alt>` as text and turns block
+/// tags into newlines — and `edit_message` sends what it is given straight back
+/// as the new body, so prefilling from the rendering would rewrite the message
+/// as its own screen output. Dropping markup is still lossy for a rich body,
+/// but it round-trips a plain-text one unchanged.
+pub fn to_plain_text(input: &str) -> String {
+    decode_entities(&strip_tags(input))
+}
+
 /// The bodies of each opening `<name ...>` tag in `html`, without the angle brackets.
 pub fn tags<'a>(html: &'a str, name: &str) -> Vec<&'a str> {
     let needle = format!("<{name} ");
@@ -109,8 +120,10 @@ pub fn to_display_text(input: &str) -> String {
     }
 
     // Block tags leave leading/trailing breaks that the pane skips as blank
-    // lines; trim them so yanked and edited text matches what was displayed.
-    decode_entities(out.trim())
+    // lines; trim them so yanked text matches what was displayed. Decode first:
+    // `&nbsp;` is whitespace only once decoded, and would survive a trim of the
+    // raw text.
+    decode_entities(&out).trim().to_string()
 }
 
 /// Human-readable duration labels for the `<video>` tags in a message body.
@@ -157,7 +170,9 @@ fn format_iso_duration(iso: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_entities, img_srcs, strip_tags, to_display_text, video_infos};
+    use super::{
+        decode_entities, img_srcs, strip_tags, to_display_text, to_plain_text, video_infos,
+    };
 
     #[test]
     fn display_text_keeps_line_structure() {
@@ -182,9 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn display_text_is_what_yank_and_edit_copy() {
-        // The whole point of having one converter: a multi-line message keeps
-        // its breaks instead of collapsing, which is what the pane shows.
+    fn display_text_is_what_yank_copies() {
+        // A multi-line message keeps its breaks instead of collapsing, which is
+        // what the pane shows — and so what a yank should produce.
         let html = "<div>first line</div><div>second line</div>";
         let shown = to_display_text(html);
         assert_eq!(shown, "first line\nsecond line");
@@ -200,5 +215,32 @@ mod tests {
             video_infos(r#"<video data-duration="PT33S" src="v.mp4">"#),
             [" 0:33"]
         );
+    }
+
+    #[test]
+    fn entities_decode_before_the_trim() {
+        // `&nbsp;` is only whitespace once decoded, so trimming the raw text
+        // leaves it behind and the yanked text stops matching the pane.
+        assert_eq!(to_display_text("<p>hi&nbsp;</p>"), "hi");
+        assert_eq!(to_display_text("&nbsp;hi&nbsp;"), "hi");
+        // A spacer body has no content, and must not render as a content line.
+        assert_eq!(to_display_text("<div>&nbsp;</div>"), "");
+    }
+
+    #[test]
+    fn plain_text_does_not_synthesize_what_the_pane_draws() {
+        // What an edit starts from: no bullets, no alt text, no line breaks —
+        // those are the pane's rendering, and `edit_message` would send them
+        // back as the message's new body.
+        let list = "<ul><li>one</li><li>two</li></ul>";
+        assert_eq!(to_plain_text(list), "onetwo");
+        assert_eq!(to_display_text(list), "• one\n• two");
+
+        let img = r#"<p>ok <img alt="👍" src="x"> done</p>"#;
+        assert_eq!(to_plain_text(img), "ok  done");
+        assert!(to_display_text(img).contains('👍'));
+
+        // A plain-text body round-trips unchanged, which is the common case.
+        assert_eq!(to_plain_text("just words"), "just words");
     }
 }

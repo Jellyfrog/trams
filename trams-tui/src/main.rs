@@ -2,7 +2,7 @@ mod event;
 mod keybindings;
 
 use trams_tui::app;
-use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTarget, CapturedTeamNode};
+use trams_tui::capture::{CapturedConversation, CapturedState, CapturedTeamNode};
 use trams_tui::config;
 use trams_tui::html;
 use trams_tui::ui;
@@ -33,8 +33,7 @@ use trams_api::{
 use crate::event::{Event, EventHandler};
 use crate::keybindings::{resolve, Action};
 use app::{
-    ActiveConversation, App, AppMode, CachedImage, EditContext, Focus, ReplyContext,
-    PRESENCE_TYPES, REACTION_TYPES,
+    App, AppMode, CachedImage, EditContext, Focus, ReplyContext, PRESENCE_TYPES, REACTION_TYPES,
 };
 use config::Config;
 
@@ -353,16 +352,18 @@ async fn post_auth_startup(
                 ActiveUpdate::Reload => reload_active = true,
             }
         }
+        // Graph re-delivers, and a message can reach us by both a per-chat and
+        // the /me/chats subscription, so the same path often arrives twice.
+        changed_paths.sort_unstable();
+        changed_paths.dedup();
+
         // Fetch just the messages that changed; fall back to the whole page only
-        // when one cannot be placed, so paged-in history is preserved.
+        // when one cannot be placed, so paged-in history is preserved. The
+        // fetches run together: awaiting them one at a time would freeze the
+        // draw and the key handling below for a round trip per notification.
         let spliced = !changed_paths.is_empty();
-        if !reload_active {
-            for path in &changed_paths {
-                if !splice_message(app, &client, path).await {
-                    reload_active = true;
-                    break;
-                }
-            }
+        if spliced && !reload_active {
+            reload_active = !splice_messages(app, &client, &changed_paths).await;
         }
         if reload_active {
             reload_active_messages(app, &client).await;
@@ -426,7 +427,7 @@ async fn post_auth_startup(
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
     // Save read state for the current conversation before exiting.
-    if let Some(id) = app.active.id().map(str::to_string) {
+    if let Some(id) = app.active.as_ref().map(|c| c.id().to_string()) {
         app.update_last_read(&id);
     }
     app.save_read_state();
@@ -504,6 +505,11 @@ async fn handle_action(
     action: Action,
 ) {
     use Action::*;
+    // Each group below is handled by exactly one sub-handler, and this match is
+    // exhaustive, so adding an `Action` is a compile error here. Routing one to
+    // the wrong group is not caught by the compiler: the sub-handler logs it
+    // rather than panicking, because a panic would unwind past the raw-mode
+    // teardown in `main` and leave the terminal unusable.
     match action {
         Quit | ToggleFocus | Up | Down | ToggleCollapse | NextChannel | PrevChannel
         | MessageSelectMode | PageUp | PageDown => {
@@ -517,7 +523,7 @@ async fn handle_action(
         Select | Back | ChannelSwitcher | SetPresence | Help | Debug => {
             handle_overlay_action(app, client, sub_manager, terminal, img_tx, action).await
         }
-        SendMessage => handle_send(app, client, action).await,
+        SendMessage => handle_send(app, client).await,
         None => {}
     }
 }
@@ -579,7 +585,7 @@ async fn handle_navigation(
         }
         Action::ToggleCollapse => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     app.toggle_thread_collapse(idx);
                 }
             } else {
@@ -614,7 +620,7 @@ async fn handle_navigation(
         Action::PageDown => {
             app.scroll_down(10);
         }
-        _ => {}
+        other => error!("{other:?} is not routed to handle_navigation"),
     }
 }
 
@@ -662,7 +668,7 @@ fn handle_editing(app: &mut App, action: Action) {
         Action::WordRight => app.input_word_right(),
         Action::HistoryPrev => app.history_prev(),
         Action::HistoryNext => app.history_next(),
-        _ => {}
+        other => error!("{other:?} is not routed to handle_editing"),
     }
 }
 
@@ -676,16 +682,13 @@ async fn handle_message_action(
     match action {
         Action::Reply => {
             if app.mode == AppMode::MessageSelect {
-                if let ActiveConversation::Channel {
-                    ref team_id,
-                    ref channel_id,
-                } = app.active
-                {
-                    if let Some(idx) = app.selected_message {
+                // Only channels have a reply resource; a chat reply is just a
+                // message.
+                if let Some(conv @ ConversationRef::Channel { .. }) = app.active.clone() {
+                    if let Some(idx) = app.selected_index() {
                         if let Some(parent_id) = app.resolve_parent_message_id(idx) {
                             app.reply_context = Some(ReplyContext {
-                                team_id: team_id.clone(),
-                                channel_id: channel_id.clone(),
+                                conv,
                                 message_id: parent_id,
                             });
                             app.mode = AppMode::Input;
@@ -702,10 +705,16 @@ async fn handle_message_action(
         }
         Action::EditMessage => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
-                            let content = app.displayed_text(idx).unwrap_or_default().to_string();
+                            // The edit is sent straight back as the new body, so
+                            // it has to start from the body — not from
+                            // `displayed_text`, whose bullets, alt text and line
+                            // breaks are the pane's rendering, not the message.
+                            let content = html::to_plain_text(
+                                app.message_text(idx).unwrap_or_default().as_str(),
+                            );
                             app.edit_context = Some(EditContext { resource_path });
                             app.input_buffer = content;
                             app.input_cursor = app.input_buffer.len();
@@ -729,7 +738,7 @@ async fn handle_message_action(
                     app.status_message = Some("Subscription removed".into());
                 }
             } else if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     if app.is_own_message(&app.messages[idx]) {
                         if let Some(resource_path) = app.message_resource_path(idx) {
                             match client.delete_message(&resource_path).await {
@@ -737,7 +746,6 @@ async fn handle_message_action(
                                     app.remove_message(idx);
                                     app.status_message = Some("Message deleted".into());
                                     if app.messages.is_empty() {
-                                        app.selected_message = None;
                                         app.mode = AppMode::Normal;
                                     } else {
                                         let new_idx = idx.min(app.messages.len() - 1);
@@ -757,8 +765,10 @@ async fn handle_message_action(
         }
         Action::YankMessage => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
-                    if let Some(content) = app.displayed_text(idx) {
+                if let Some(idx) = app.selected_index() {
+                    // A message with no body renders as an empty string; writing
+                    // that as OSC 52 clears the clipboard instead of copying.
+                    if let Some(content) = app.displayed_text(idx).filter(|c| !c.is_empty()) {
                         // Use OSC 52 escape sequence to copy to system clipboard.
                         // This works in most modern terminals (kitty, alacritty, iTerm2, etc.)
                         use base64::Engine;
@@ -775,7 +785,7 @@ async fn handle_message_action(
         }
         Action::OpenUrl => {
             if app.mode == AppMode::MessageSelect {
-                if let Some(idx) = app.selected_message {
+                if let Some(idx) = app.selected_index() {
                     if let Some(content) = app.message_text(idx) {
                         let urls = extract_urls(&content);
                         if urls.is_empty() {
@@ -802,9 +812,14 @@ async fn handle_message_action(
                 }
             }
         }
-        Action::OpenAttachment if app.mode == AppMode::MessageSelect => {
-            if let Some(idx) = app.selected_message {
-                let msg = &app.messages[idx];
+        // The mode check goes inside the arm, as its siblings do: as a match
+        // guard it would let a genuinely routed action fall through to the
+        // catch-all below.
+        Action::OpenAttachment => {
+            if app.mode != AppMode::MessageSelect {
+                return;
+            }
+            if let Some(msg) = app.selected_index().map(|i| &app.messages[i]) {
                 let att = msg.attachments.iter().find_map(|a| a.content_url.as_ref());
                 if let Some(url) = att {
                     match open_external(url) {
@@ -816,7 +831,7 @@ async fn handle_message_action(
                 }
             }
         }
-        _ => {}
+        other => error!("{other:?} is not routed to handle_message_action"),
     }
 }
 
@@ -857,7 +872,7 @@ async fn handle_overlay_action(
                 }
                 app.close_overlay();
             } else if app.mode == AppMode::ReactionPicker {
-                if let Some(msg_idx) = app.selected_message {
+                if let Some(msg_idx) = app.selected_index() {
                     let (emoji, _) = REACTION_TYPES[app.reaction_index];
                     if let Some(resource_path) = app.message_resource_path(msg_idx) {
                         if let Err(e) = client.set_reaction(&resource_path, emoji).await {
@@ -938,15 +953,12 @@ async fn handle_overlay_action(
                 app.open_overlay(AppMode::Debug);
             }
         }
-        _ => {}
+        other => error!("{other:?} is not routed to handle_overlay_action"),
     }
 }
 
 /// Sending the composed message, as a new post, reply or edit.
-async fn handle_send(app: &mut App, client: &GraphClient, action: Action) {
-    if action != Action::SendMessage {
-        return;
-    }
+async fn handle_send(app: &mut App, client: &GraphClient) {
     if app.mode == AppMode::Normal {
         app.mode = AppMode::Input;
         return;
@@ -963,10 +975,7 @@ async fn handle_send(app: &mut App, client: &GraphClient, action: Action) {
                     Err(e) => app.status_message = Some(format!("Edit failed: {e}")),
                 }
             } else if let Some(ctx) = app.reply_context.take() {
-                match client
-                    .send_channel_reply(&ctx.team_id, &ctx.channel_id, &ctx.message_id, &text)
-                    .await
-                {
+                match client.send_reply(&ctx.conv, &ctx.message_id, &text).await {
                     Ok(_) => app.total_messages_sent += 1,
                     Err(e) => app.status_message = Some(format!("Reply failed: {e}")),
                 }
@@ -1008,17 +1017,17 @@ fn debug_lines(app: &App) -> Vec<String> {
     // Active conversation.
     lines.push(format!("Active: {}", app.active_name()));
     match &app.active {
-        ActiveConversation::Channel {
+        Some(ConversationRef::Channel {
             team_id,
             channel_id,
-        } => {
+        }) => {
             lines.push(format!("  team:    {team_id}"));
             lines.push(format!("  channel: {channel_id}"));
         }
-        ActiveConversation::Chat { chat_id } => {
+        Some(ConversationRef::Chat { chat_id }) => {
             lines.push(format!("  chat: {chat_id}"));
         }
-        ActiveConversation::None => {}
+        None => {}
     }
     lines.push(format!(
         "  Mode: {:?}  Focus: {:?}",
@@ -1075,19 +1084,18 @@ async fn switch_conversation(
     sub_manager: &Arc<SubscriptionManager>,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     img_tx: &tokio::sync::mpsc::Sender<(String, Option<Vec<u8>>)>,
-    conversation: ActiveConversation,
+    conversation: ConversationRef,
 ) {
     // Save read state for the conversation we're leaving.
-    if let Some(id) = app.active.id().map(str::to_string) {
+    if let Some(id) = app.active.as_ref().map(|c| c.id().to_string()) {
         app.update_last_read(&id);
     }
 
     // Clear unread for the conversation we're switching to.
-    if let Some(id) = conversation.id().map(str::to_string) {
-        app.clear_unread(&id);
-    }
+    app.clear_unread(conversation.id());
 
-    app.active = conversation;
+    let conv = conversation.clone();
+    app.active = Some(conversation);
     app.clear_messages();
     app.message_scroll = 0;
     app.selected_message = None;
@@ -1099,41 +1107,32 @@ async fn switch_conversation(
     // Draw immediately to show "Loading..." before the async fetch.
     let _ = terminal.draw(|frame| ui::render(frame, app));
 
-    let loaded = match app.active.as_ref() {
-        Some(conv) => Some((conv.clone(), client.list_messages(&conv).await)),
-        None => None,
-    };
-
-    if let Some((conv, result)) = loaded {
-        let kind = match conv {
-            ConversationRef::Channel { .. } => "channel",
-            ConversationRef::Chat { .. } => "chat",
-        };
-        match result {
-            Ok((msgs, next_link)) => {
-                let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
-                debug!(
-                    "Loaded {} {kind} messages, {with_reactions} with reactions",
-                    msgs.len()
-                );
-                app.set_messages(msgs);
-                app.messages_next_link = next_link;
-            }
-            Err(e) => {
-                app.status_message = Some(format!("Failed to load messages: {e}"));
-            }
+    let kind = conv.kind();
+    match client.list_messages(&conv).await {
+        Ok((msgs, next_link)) => {
+            let with_reactions = msgs.iter().filter(|m| !m.reactions.is_empty()).count();
+            debug!(
+                "Loaded {} {kind} messages, {with_reactions} with reactions",
+                msgs.len()
+            );
+            app.set_messages(msgs);
+            app.messages_next_link = next_link;
         }
-
-        // Subscribe in background — don't block the UI.
-        if let Some(target) = app.active.subscription_target() {
-            let sub_client = app.graph_client.as_ref().unwrap().clone();
-            let sub_mgr = Arc::clone(sub_manager);
-            tokio::spawn(async move {
-                if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
-                    info!("Failed to subscribe to {kind} messages: {e}");
-                }
-            });
+        Err(e) => {
+            app.status_message = Some(format!("Failed to load messages: {e}"));
         }
+    }
+
+    // Subscribe in background — don't block the UI.
+    {
+        let target = conv.subscription_target();
+        let sub_client = app.graph_client.as_ref().unwrap().clone();
+        let sub_mgr = Arc::clone(sub_manager);
+        tokio::spawn(async move {
+            if let Err(e) = sub_mgr.subscribe(&sub_client, target).await {
+                info!("Failed to subscribe to {kind} messages: {e}");
+            }
+        });
     }
 
     app.loading = false;
@@ -1179,7 +1178,7 @@ async fn load_more_messages(
 
 async fn send_message(app: &App, client: &GraphClient, content: &str) -> trams_api::Result<()> {
     if let Some(conv) = app.active.as_ref() {
-        client.send_message(&conv, content).await?;
+        client.send_message(conv, content).await?;
     }
     Ok(())
 }
@@ -1201,7 +1200,10 @@ async fn handle_mouse(
             if app.area_sidebar.contains(pos) {
                 app.focus = Focus::Sidebar;
                 // Compute clicked item index (offset by 1 for border).
-                let clicked_row = (row - app.area_sidebar.y).saturating_sub(1) as usize;
+                let Some(clicked_row) = row.checked_sub(app.area_sidebar.y + 1).map(usize::from)
+                else {
+                    return;
+                };
                 if clicked_row < app.sidebar_items.len() {
                     app.sidebar_index = clicked_row;
                     if let Some(conversation) = app.select_sidebar_item() {
@@ -1222,8 +1224,17 @@ async fn handle_mouse(
                 app.focus = Focus::Messages;
                 // Resolve the click against the row map the renderer published,
                 // so it lands on the message actually drawn under the cursor.
-                let clicked_row = (row - app.area_messages.y).saturating_sub(1) as usize;
-                if let Some(orig_idx) = app.message_rows.get(clicked_row).copied().flatten() {
+                // `checked_sub` rather than `saturating_sub`: the pane's own top
+                // border is inside `area_messages`, and must not resolve to the
+                // first content row.
+                let clicked_row = row.checked_sub(app.area_messages.y + 1).map(usize::from);
+                let orig_idx = clicked_row
+                    .and_then(|r| app.message_rows.get(r).copied().flatten())
+                    // The map describes the last frame drawn; it is cleared when
+                    // the message list changes, but bounds-check it anyway so a
+                    // click can never select past the end of the list.
+                    .filter(|idx| *idx < app.messages.len());
+                if let Some(orig_idx) = orig_idx {
                     app.selected_message = Some(orig_idx);
                     app.mode = AppMode::MessageSelect;
                 }
@@ -1254,13 +1265,11 @@ async fn handle_mouse(
     }
 }
 
-/// Record one webhook notification. Returns true when it affects the conversation
-/// currently on screen, meaning its messages need refetching.
 /// What a change notification means for the conversation currently on screen.
 enum ActiveUpdate {
     /// Nothing to do for the visible conversation.
     Nothing,
-    /// One message changed; fetch just it from this Graph path.
+    /// One message in the visible conversation changed; fetch just it.
     Message(String),
     /// Refetch the whole conversation — we could not identify a single message.
     Reload,
@@ -1275,92 +1284,103 @@ async fn handle_webhook_notification(
     app.last_event_time = Some(chrono::Utc::now());
     app.event_count += 1;
 
-    // Resolve which conversation this notification is for.
-    if let Some(ref sub_id) = notification.subscription_id {
-        if let Some(target) = sub_manager.resolve_target(sub_id).await {
-            let resolved = match &target {
-                SubscriptionTarget::ChannelMessages { channel_id, .. } => {
-                    let active = matches!(
-                        &app.active,
-                        ActiveConversation::Channel { channel_id: active_ch, .. }
-                        if active_ch == channel_id
-                    );
-                    Some((channel_id.clone(), active))
-                }
-                SubscriptionTarget::ChatMessages { chat_id } => {
-                    let active = matches!(
-                        &app.active,
-                        ActiveConversation::Chat { chat_id: active_ch }
-                        if active_ch == chat_id
-                    );
-                    Some((chat_id.clone(), active))
-                }
-                SubscriptionTarget::UserChats => {
-                    // Extract the chat_id from the notification's resourceData.
-                    notification.resource_data.as_ref().and_then(|rd| {
-                        rd.id.as_ref().map(|chat_id| {
-                            let active = matches!(
-                                &app.active,
-                                ActiveConversation::Chat { chat_id: active_ch }
-                                if active_ch == chat_id
-                            );
-                            (chat_id.clone(), active)
-                        })
-                    })
-                }
-            };
+    // Which conversation the notification is about. A per-conversation
+    // subscription names it directly; a `/me/chats` notification carries the
+    // chat id in its resourceData.
+    let notif_id = match notification.subscription_id.as_deref() {
+        Some(sub_id) => match sub_manager.resolve_target(sub_id).await {
+            Some(SubscriptionTarget::Conversation(conv)) => Some(conv.id().to_string()),
+            Some(SubscriptionTarget::UserChats) => notification
+                .resource_data
+                .as_ref()
+                .and_then(|rd| rd.id.clone()),
+            // An unknown subscription id — one renewed or replaced while Graph
+            // was still delivering to the old one — says nothing about who the
+            // notification is for.
+            None => None,
+        },
+        None => None,
+    };
 
-            if let Some((notif_id, is_active)) = resolved {
-                if !is_active {
-                    app.mark_unread(&notif_id);
+    if let Some(notif_id) = notif_id {
+        if app.active.as_ref().map(|c| c.id()) != Some(notif_id.as_str()) {
+            app.mark_unread(&notif_id);
 
-                    // Fire a desktop notification for background messages.
-                    let conv_name = app
-                        .conversation_name(&notif_id)
-                        .unwrap_or_else(|| "New message".into());
-                    send_desktop_notification(conv_name);
+            // Fire a desktop notification for background messages.
+            let conv_name = app
+                .conversation_name(&notif_id)
+                .unwrap_or_else(|| "New message".into());
+            send_desktop_notification(conv_name);
 
-                    return ActiveUpdate::Nothing;
-                }
-            }
+            return ActiveUpdate::Nothing;
         }
     }
 
-    // A deletion cannot be fetched, and a notification without a resource does
-    // not say what changed; both need the full page.
-    match notification.resource_path() {
-        Some(path) if !notification.is_deleted() => ActiveUpdate::Message(path),
-        _ => ActiveUpdate::Reload,
+    // Splice in a single message only when the notification actually names one
+    // *in the conversation on screen*. A `/me/chats` notification names the chat
+    // itself, and an unresolved subscription may belong to another conversation
+    // entirely; `Message` needs only an `id`, so fetching either would
+    // deserialize successfully and splice in something that is not a message
+    // from a conversation that is not open. A deletion cannot be fetched at all.
+    // Everything else falls back to the full page, which is always correct.
+    let Some(target) = notification.target() else {
+        return ActiveUpdate::Reload;
+    };
+    if notification.is_deleted() || app.active.as_ref() != Some(&target.conv) {
+        return ActiveUpdate::Reload;
     }
+    // A reply that is not already loaded needs the thread ordering only a full
+    // page gives, so `upsert_message` would reject it. Reload without spending
+    // the round trip first — in a channel this is the common case, since every
+    // new reply arrives this way.
+    let is_loaded = app.messages.iter().any(|m| m.id == target.message_id);
+    if target.reply_to.is_some() && !is_loaded {
+        return ActiveUpdate::Reload;
+    }
+    ActiveUpdate::Message(target.message_path())
 }
 
-/// Fetch the single message a notification points at and splice it in.
+/// Fetch the messages the notifications point at and splice them in.
 ///
-/// Returns `false` if the fetch fails or the message cannot be placed, so the
+/// The fetches are issued together and applied in order once they land: this
+/// runs inside the render loop, so awaiting a round trip per path would stall
+/// both the next frame and the next key press.
+///
+/// Returns `false` if any fetch fails or any message cannot be placed, so the
 /// caller falls back to refetching the whole conversation.
-async fn splice_message(app: &mut App, client: &GraphClient, path: &str) -> bool {
-    match client.get::<trams_api::models::Message>(path).await {
-        Ok(msg) => {
-            if !app.upsert_message(msg) {
+async fn splice_messages(app: &mut App, client: &GraphClient, paths: &[String]) -> bool {
+    let fetched = futures_util::future::join_all(
+        paths
+            .iter()
+            .map(|path| client.get::<trams_api::models::Message>(path)),
+    )
+    .await;
+
+    for (path, result) in paths.iter().zip(fetched) {
+        match result {
+            Ok(msg) => {
+                if !app.upsert_message(msg) {
+                    return false;
+                }
+            }
+            Err(e) => {
+                debug!("Splice of {path} failed, falling back to reload: {e}");
                 return false;
             }
-            // Keep the chat's sidebar recency in step, as a full reload did.
-            if let ActiveConversation::Chat { chat_id } = &app.active {
-                let chat_id = chat_id.clone();
-                app.bump_chat(&chat_id);
-            }
-            true
-        }
-        Err(e) => {
-            debug!("Splice of {path} failed, falling back to reload: {e}");
-            false
         }
     }
+
+    // Keep the chat's sidebar recency in step, as a full reload did.
+    if let Some(ConversationRef::Chat { chat_id }) = &app.active {
+        let chat_id = chat_id.clone();
+        app.bump_chat(&chat_id);
+    }
+    true
 }
 
 /// Refetch the active conversation's messages in place.
 async fn reload_active_messages(app: &mut App, client: &GraphClient) {
-    let Some(conv) = app.active.as_ref() else {
+    let Some(conv) = app.active.clone() else {
         return;
     };
     if let Ok((msgs, next_link)) = client.list_messages(&conv).await {
@@ -1540,26 +1560,26 @@ fn queue_image_fetches(
         Some(c) => c.clone(),
         None => return,
     };
-    for msg in &app.messages {
-        let body = msg
-            .body
-            .as_ref()
-            .and_then(|b| b.content.as_deref())
-            .unwrap_or("");
-        for url in html::img_srcs(body) {
-            if app.image_cache.contains_key(&url) {
-                continue;
-            }
-            app.image_cache.insert(url.clone(), CachedImage::Loading);
+    // `RenderedBody` already parsed every body when the messages were set, so
+    // take the URLs from there rather than re-scanning the HTML of every loaded
+    // message on each call. Collected first so the cache can be written to.
+    let uncached: Vec<String> = app
+        .rendered
+        .iter()
+        .flat_map(|r| r.img_srcs.iter())
+        .filter(|url| !app.image_cache.contains_key(*url))
+        .cloned()
+        .collect();
 
-            let tx = img_tx.clone();
-            let fetch_url = url.clone();
-            let client = graph_client.clone();
-            tokio::spawn(async move {
-                let result = client.get_bytes(&fetch_url).await.ok();
-                let _ = tx.send((fetch_url, result)).await;
-            });
-        }
+    for url in uncached {
+        app.image_cache.insert(url.clone(), CachedImage::Loading);
+
+        let tx = img_tx.clone();
+        let client = graph_client.clone();
+        tokio::spawn(async move {
+            let result = client.get_bytes(&url).await.ok();
+            let _ = tx.send((url, result)).await;
+        });
     }
 }
 
@@ -1600,13 +1620,14 @@ async fn dump_messages(config: &Config, target: &str) -> anyhow::Result<()> {
     }
     let client = GraphClient::new(auth);
 
-    let (messages, _next_link) = if let Some((team_id, channel_id)) = target.split_once(':') {
+    let conv = if let Some((team_id, channel_id)) = target.split_once(':') {
         println!("Fetching channel messages: team={team_id} channel={channel_id}");
-        client.list_channel_messages(team_id, channel_id).await?
+        ConversationRef::channel(team_id, channel_id)
     } else {
         println!("Fetching chat messages: chat={target}");
-        client.list_chat_messages(target).await?
+        ConversationRef::chat(target)
     };
+    let (messages, _next_link) = client.list_messages(&conv).await?;
 
     println!("Got {} messages\n", messages.len());
 
@@ -1682,13 +1703,11 @@ async fn capture_state(
 
     for (team_id, channel_id, name) in channel_list.iter().take(3) {
         println!("Fetching messages for channel: {name}");
-        match client.list_channel_messages(team_id, channel_id).await {
+        let conv = ConversationRef::channel(team_id, channel_id);
+        match client.list_messages(&conv).await {
             Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
-                    target: CapturedTarget::Channel {
-                        team_id: team_id.clone(),
-                        channel_id: channel_id.clone(),
-                    },
+                    target: Some(conv),
                     name: name.clone(),
                     messages,
                 });
@@ -1702,12 +1721,11 @@ async fn capture_state(
     for chat in chats.iter().take(3) {
         let name = chat.topic.as_deref().unwrap_or("chat");
         println!("Fetching messages for chat: {name}");
-        match client.list_chat_messages(&chat.id).await {
+        let conv = ConversationRef::chat(&chat.id);
+        match client.list_messages(&conv).await {
             Ok((messages, _next_link)) => {
                 conversations.push(CapturedConversation {
-                    target: CapturedTarget::Chat {
-                        chat_id: chat.id.clone(),
-                    },
+                    target: Some(conv),
                     name: name.to_string(),
                     messages,
                 });

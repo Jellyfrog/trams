@@ -35,24 +35,11 @@ struct ReactionBody {
 }
 
 /// Message operations for channels and chats.
+///
+/// Everything that addresses a conversation lives on `ConversationRef`; what is
+/// left here either takes an already-built resource path or is shared by both
+/// conversation kinds.
 impl GraphClient {
-    /// List recent messages in a team channel, including thread replies.
-    /// Returns `(messages, next_link)` for pagination.
-    pub async fn list_channel_messages(
-        &self,
-        team_id: &str,
-        channel_id: &str,
-    ) -> Result<(Vec<Message>, Option<String>)> {
-        let resp: GraphResponse<Message> = self
-            .get(&format!(
-                "/teams/{team_id}/channels/{channel_id}/messages?$top=50&$expand=replies"
-            ))
-            .await?;
-
-        let next_link = resp.next_link;
-        Ok((Self::flatten_channel_messages(resp.value), next_link))
-    }
-
     /// Load the next page of messages using a pagination link.
     ///
     /// Works for both channels and chats: flattening is the identity for chat
@@ -79,56 +66,10 @@ impl GraphClient {
         }
         all_messages
     }
-    /// Send a reply to a channel message thread.
-    pub async fn send_channel_reply(
-        &self,
-        team_id: &str,
-        channel_id: &str,
-        message_id: &str,
-        content: &str,
-    ) -> Result<Message> {
-        let body = SendMessage::text(content);
 
-        self.post(
-            &format!("/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies"),
-            &body,
-        )
-        .await
-    }
-
-    /// Send a message to a team channel.
-    pub async fn send_channel_message(
-        &self,
-        team_id: &str,
-        channel_id: &str,
-        content: &str,
-    ) -> Result<Message> {
-        let body = SendMessage::text(content);
-
-        self.post(
-            &format!("/teams/{team_id}/channels/{channel_id}/messages"),
-            &body,
-        )
-        .await
-    }
-
-    /// List recent messages in a chat.
-    /// Returns `(messages, next_link)` for pagination.
-    pub async fn list_chat_messages(
-        &self,
-        chat_id: &str,
-    ) -> Result<(Vec<Message>, Option<String>)> {
-        let resp: GraphResponse<Message> = self
-            .get(&format!("/chats/{chat_id}/messages?$top=50"))
-            .await?;
-        Ok((resp.value, resp.next_link))
-    }
-    /// Send a message to a chat.
-    pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<Message> {
-        let body = SendMessage::text(content);
-
-        self.post(&format!("/chats/{chat_id}/messages"), &body)
-            .await
+    /// Post a plain-text message to a message collection.
+    pub(crate) async fn post_text_message(&self, path: &str, content: &str) -> Result<Message> {
+        self.post(path, &SendMessage::text(content)).await
     }
 
     /// Set a reaction on a message. `resource_path` is the full path to the message
@@ -137,6 +78,7 @@ impl GraphClient {
         self.reaction(resource_path, "setReaction", reaction_type)
             .await
     }
+
     async fn reaction(&self, resource_path: &str, action: &str, reaction_type: &str) -> Result<()> {
         self.post_no_content(
             &format!("{resource_path}/{action}"),

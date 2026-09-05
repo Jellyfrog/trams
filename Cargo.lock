@@ -4047,6 +4047,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "futures-util",
  "image",
  "notify-rust",
  "ratatui",

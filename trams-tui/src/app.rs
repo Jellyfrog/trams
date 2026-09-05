@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use ratatui_image::protocol::StatefulProtocol;
 use trams_api::models::{Channel, Chat, Message, Team, User};
-use trams_api::{ConversationRef, GraphClient, SubscriptionTarget};
+use trams_api::{ConversationRef, GraphClient};
 
 /// Cached image state for async loading.
 pub enum CachedImage {
@@ -43,8 +43,11 @@ pub enum AppMode {
 
 /// Context for replying to a thread.
 pub struct ReplyContext {
-    pub team_id: String,
-    pub channel_id: String,
+    /// The conversation the reply is addressed to, snapshotted when the reply
+    /// was started so switching away mid-compose still sends it to the right
+    /// place. Holding the ref rather than loose ids keeps the reply addressed
+    /// by the same type as everything else.
+    pub conv: ConversationRef,
     pub message_id: String,
 }
 
@@ -74,45 +77,6 @@ pub const PRESENCE_TYPES: [(&str, &str, &str); 7] = [
     ("Offline", "Offline", "OffWork"),
     ("Reset", "", ""),
 ];
-
-/// What is currently selected in the sidebar.
-#[derive(Debug, Clone)]
-pub enum ActiveConversation {
-    Channel { team_id: String, channel_id: String },
-    Chat { chat_id: String },
-    None,
-}
-
-impl ActiveConversation {
-    /// This conversation as an API reference, or `None` when nothing is open.
-    ///
-    /// Everything that addresses Graph resources goes through this, so the UI
-    /// never assembles Graph paths itself.
-    pub fn as_ref(&self) -> Option<ConversationRef> {
-        match self {
-            Self::Channel {
-                team_id,
-                channel_id,
-            } => Some(ConversationRef::channel(team_id, channel_id)),
-            Self::Chat { chat_id } => Some(ConversationRef::chat(chat_id)),
-            Self::None => None,
-        }
-    }
-
-    /// The id used to key unread counts and read state.
-    pub fn id(&self) -> Option<&str> {
-        match self {
-            Self::Channel { channel_id, .. } => Some(channel_id),
-            Self::Chat { chat_id } => Some(chat_id),
-            Self::None => None,
-        }
-    }
-
-    /// The webhook subscription that delivers this conversation's messages.
-    pub fn subscription_target(&self) -> Option<SubscriptionTarget> {
-        self.as_ref().map(|c| c.subscription_target())
-    }
-}
 
 /// A team with its channels in the sidebar tree.
 /// A message body's derived render inputs.
@@ -168,7 +132,9 @@ pub struct App {
     /// Per-message derived render inputs, index-aligned with `messages`.
     /// Maintained only via `set_messages`/`extend_messages`/`remove_message`/`clear_messages`.
     pub rendered: Vec<RenderedBody>,
-    pub active: ActiveConversation,
+    /// The conversation on screen. Everything that addresses Graph
+    /// resources goes through this, so the UI never assembles paths itself.
+    pub active: Option<ConversationRef>,
 
     // Sidebar state.
     pub sidebar_index: usize,
@@ -296,19 +262,14 @@ pub enum SidebarItem {
 
 impl SidebarItem {
     /// The conversation this item opens, if it is one.
-    pub fn to_conversation(&self) -> Option<ActiveConversation> {
+    pub fn to_conversation(&self) -> Option<ConversationRef> {
         match self {
             Self::Channel {
                 team_id,
                 channel_id,
                 ..
-            } => Some(ActiveConversation::Channel {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            }),
-            Self::Chat { chat_id, .. } => Some(ActiveConversation::Chat {
-                chat_id: chat_id.clone(),
-            }),
+            } => Some(ConversationRef::channel(team_id, channel_id)),
+            Self::Chat { chat_id, .. } => Some(ConversationRef::chat(chat_id)),
             Self::TeamHeader { .. } | Self::ChatSection => None,
         }
     }
@@ -331,7 +292,7 @@ impl App {
             chats: Vec::new(),
             messages: Vec::new(),
             rendered: Vec::new(),
-            active: ActiveConversation::None,
+            active: None,
             sidebar_index: 0,
             sidebar_items: Vec::new(),
             message_scroll: 0,
@@ -389,19 +350,23 @@ impl App {
     pub fn set_messages(&mut self, msgs: Vec<Message>) {
         self.rendered = msgs.iter().map(RenderedBody::build).collect();
         self.messages = msgs;
+        self.invalidate_message_indices();
     }
 
     /// Append a newly loaded page of messages.
     pub fn extend_messages(&mut self, msgs: Vec<Message>) {
         self.rendered.extend(msgs.iter().map(RenderedBody::build));
         self.messages.extend(msgs);
+        self.invalidate_message_indices();
     }
 
     /// Replace the message with the same id, or insert a new one as the newest.
     ///
     /// Returns `false` when the message cannot be placed from its own content
-    /// alone — a reply needs the thread ordering that only a full page gives —
-    /// so the caller can fall back to refetching the conversation.
+    /// alone, so the caller can fall back to refetching the conversation. That
+    /// covers a reply, which needs the thread ordering only a full page gives,
+    /// and any message that is not newer than the newest one loaded — an edit
+    /// or reaction on older history, which must not be hoisted to the top.
     #[must_use]
     pub fn upsert_message(&mut self, msg: Message) -> bool {
         if let Some(i) = self.messages.iter().position(|m| m.id == msg.id) {
@@ -409,25 +374,71 @@ impl App {
             self.messages[i] = msg;
             return true;
         }
-        if msg.reply_to_id.is_some() {
+        if msg.reply_to_id.is_some() || !self.is_newest(&msg) {
             return false;
         }
         // The list is newest-first; the renderer flips it when newest_bottom.
         self.rendered.insert(0, RenderedBody::build(&msg));
         self.messages.insert(0, msg);
+        // Every index at or after 0 just shifted by one. `selected_message`
+        // names a message, not a slot, so follow it rather than letting the
+        // user's next edit or delete land on its neighbour.
+        if let Some(sel) = self.selected_message.as_mut() {
+            *sel += 1;
+        }
+        self.invalidate_message_indices();
         true
+    }
+
+    /// Whether an unseen message belongs at the newest end of the loaded page.
+    ///
+    /// Without a timestamp on either side there is nothing to order by, so the
+    /// message is treated as unplaceable rather than assumed newest.
+    fn is_newest(&self, msg: &Message) -> bool {
+        let Some(newest) = self.messages.first() else {
+            return true; // nothing loaded yet, so anything is the newest
+        };
+        match (msg.created_date_time, newest.created_date_time) {
+            (Some(new), Some(cur)) => new >= cur,
+            _ => false,
+        }
     }
 
     /// Drop the message at `index`, keeping the derived bodies aligned.
     pub fn remove_message(&mut self, index: usize) {
         self.messages.remove(index);
         self.rendered.remove(index);
+        self.invalidate_message_indices();
     }
 
     /// Drop all loaded messages.
     pub fn clear_messages(&mut self) {
         self.messages.clear();
         self.rendered.clear();
+        self.invalidate_message_indices();
+    }
+
+    /// Re-establish the invariants that indices into `messages` depend on.
+    ///
+    /// `message_rows` describes the frame last drawn, so it is stale the moment
+    /// the list changes and must not resolve a click until the next render;
+    /// `selected_message` must stay in range, or the next key press indexes past
+    /// the end of a list that shrank under it.
+    fn invalidate_message_indices(&mut self) {
+        self.message_rows.clear();
+        if let Some(sel) = self.selected_message {
+            // No last slot means no list left to select in.
+            self.selected_message = self.messages.len().checked_sub(1).map(|last| sel.min(last));
+        }
+    }
+
+    /// The selected message's index, if one is selected and still in range.
+    ///
+    /// Every caller that indexes `messages` from the selection goes through
+    /// this, so a selection that outlived the list it points into resolves to
+    /// `None` rather than an out-of-bounds index.
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected_message.filter(|i| *i < self.messages.len())
     }
 
     /// Install a freshly fetched workspace and rebuild the sidebar.
@@ -521,7 +532,7 @@ impl App {
     }
 
     /// Select the current sidebar item.
-    pub fn select_sidebar_item(&mut self) -> Option<ActiveConversation> {
+    pub fn select_sidebar_item(&mut self) -> Option<ConversationRef> {
         match self.sidebar_items.get(self.sidebar_index)? {
             SidebarItem::TeamHeader { .. } => {
                 self.toggle_collapse();
@@ -725,13 +736,13 @@ impl App {
 
     /// Get the name of the current active conversation.
     pub fn active_name(&self) -> String {
-        let Some(id) = self.active.id() else {
+        let Some(conv) = &self.active else {
             return "No conversation selected".into();
         };
-        self.conversation_name(id)
-            .unwrap_or_else(|| match self.active {
-                ActiveConversation::Channel { .. } => "Unknown Channel".into(),
-                _ => "Unknown Chat".into(),
+        self.conversation_name(conv.id())
+            .unwrap_or_else(|| match conv {
+                ConversationRef::Channel { .. } => "Unknown Channel".into(),
+                ConversationRef::Chat { .. } => "Unknown Chat".into(),
             })
     }
 
@@ -884,15 +895,20 @@ impl App {
         )
     }
 
-    /// Get the plain text content of a message at the given index.
     /// The message's body exactly as the message pane shows it.
     ///
-    /// Yank and edit use this so what you copy is what you saw; `message_text`
-    /// stays the raw HTML for callers that need the markup (URL extraction).
+    /// Yank uses this so what you copy is what you saw. It is a lossy rendering
+    /// — block tags become newlines, list items gain bullets — so anything that
+    /// writes the body back to Graph wants `message_text` instead.
+    ///
+    /// `Some("")` for a message with no body, which callers that treat empty as
+    /// "nothing to do" must check for themselves.
     pub fn displayed_text(&self, index: usize) -> Option<&str> {
         self.rendered.get(index).map(|r| r.text.as_str())
     }
 
+    /// The message's raw HTML body, for callers that need the markup: URL
+    /// extraction, and editing, which sends what it is given straight back.
     pub fn message_text(&self, index: usize) -> Option<String> {
         let msg = self.messages.get(index)?;
         msg.body.as_ref().and_then(|b| b.content.clone())
@@ -907,7 +923,7 @@ impl App {
     }
 
     /// Return the conversation for the currently selected switcher result.
-    pub fn select_switcher_item(&self) -> Option<ActiveConversation> {
+    pub fn select_switcher_item(&self) -> Option<ConversationRef> {
         self.switcher_results
             .get(self.switcher_index)?
             .to_conversation()

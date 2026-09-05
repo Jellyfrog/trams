@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use trams_api::models::{Channel, Chat, Message, Team, User, UserIdentity};
 use trams_api::ConversationRef;
 
-use crate::app::{ActiveConversation, App, AppMode, Focus, TeamNode};
+use crate::app::{App, AppMode, Focus, TeamNode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedTeamNode {
@@ -14,102 +14,73 @@ pub struct CapturedTeamNode {
     pub channels: Vec<Channel>,
 }
 
-/// Which conversation a captured entry holds messages for.
+/// How a captured conversation's target is stored.
 ///
-/// Serialized in a typed form (`kind` plus the ids it actually needs). The
+/// `ConversationRef` serializes as `kind` plus the ids it actually needs. The
 /// older shape, which packed a channel's two ids into `id: "{team}:{channel}"`,
-/// still deserializes so fixtures captured before this change keep working.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum CapturedTarget {
-    Channel { team_id: String, channel_id: String },
-    Chat { chat_id: String },
-}
+/// still loads. An entry whose target is unrecognisable deserializes to `None`
+/// rather than failing the whole fixture: the other conversations in the file
+/// are still worth rendering.
+mod target_repr {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use trams_api::ConversationRef;
 
-impl CapturedTarget {
-    pub fn from_conversation(conv: &ConversationRef) -> Self {
-        match conv {
-            ConversationRef::Channel {
-                team_id,
-                channel_id,
-            } => Self::Channel {
-                team_id: team_id.clone(),
-                channel_id: channel_id.clone(),
-            },
-            ConversationRef::Chat { chat_id } => Self::Chat {
-                chat_id: chat_id.clone(),
-            },
+    /// Accepts the typed fields and the legacy packed `id`. Deserialize only:
+    /// serializing goes through `ConversationRef`'s own derive, so the stored
+    /// shape cannot drift from the type.
+    #[derive(Deserialize)]
+    struct Repr {
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        team_id: Option<String>,
+        #[serde(default)]
+        channel_id: Option<String>,
+        #[serde(default)]
+        chat_id: Option<String>,
+    }
+
+    pub fn serialize<S: Serializer>(
+        target: &Option<ConversationRef>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match target {
+            Some(conv) => conv.serialize(serializer),
+            // Flattens to no fields at all, which `deserialize` reads back as None.
+            None => serializer.collect_map(std::iter::empty::<(&str, &str)>()),
         }
     }
 
-    /// Short label for listings, e.g. "channel".
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Channel { .. } => "channel",
-            Self::Chat { .. } => "chat",
-        }
-    }
-
-    pub fn to_conversation(&self) -> ConversationRef {
-        match self {
-            Self::Channel {
-                team_id,
-                channel_id,
-            } => ConversationRef::channel(team_id, channel_id),
-            Self::Chat { chat_id } => ConversationRef::chat(chat_id),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for CapturedTarget {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        /// Accepts both the typed fields and the legacy `id` field.
-        #[derive(Deserialize)]
-        struct Repr {
-            kind: String,
-            id: Option<String>,
-            team_id: Option<String>,
-            channel_id: Option<String>,
-            chat_id: Option<String>,
-        }
-
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ConversationRef>, D::Error> {
         let repr = Repr::deserialize(deserializer)?;
-        match repr.kind.as_str() {
-            "channel" => match (repr.team_id, repr.channel_id) {
-                (Some(team_id), Some(channel_id)) => Ok(Self::Channel {
-                    team_id,
-                    channel_id,
-                }),
-                _ => {
-                    // Legacy: both ids packed into "{team_id}:{channel_id}".
-                    let packed = repr.id.ok_or_else(|| {
-                        serde::de::Error::custom("channel needs team_id/channel_id or id")
-                    })?;
-                    let (team_id, channel_id) = packed.split_once(':').ok_or_else(|| {
-                        serde::de::Error::custom(format!("malformed channel id {packed:?}"))
-                    })?;
-                    Ok(Self::Channel {
-                        team_id: team_id.to_string(),
-                        channel_id: channel_id.to_string(),
-                    })
+        Ok(match repr.kind.as_deref() {
+            Some("channel") => match (repr.team_id, repr.channel_id) {
+                (Some(team_id), Some(channel_id)) => {
+                    Some(ConversationRef::channel(team_id, channel_id))
                 }
+                // Legacy: both ids packed into "{team_id}:{channel_id}".
+                _ => repr
+                    .id
+                    .as_deref()
+                    .and_then(|packed| packed.split_once(':'))
+                    .map(|(team_id, channel_id)| ConversationRef::channel(team_id, channel_id)),
             },
-            "chat" => repr
-                .chat_id
-                .or(repr.id)
-                .map(|chat_id| Self::Chat { chat_id })
-                .ok_or_else(|| serde::de::Error::custom("chat needs chat_id or id")),
-            other => Err(serde::de::Error::custom(format!(
-                "unknown conversation kind {other:?}"
-            ))),
-        }
+            Some("chat") => repr.chat_id.or(repr.id).map(ConversationRef::chat),
+            _ => None,
+        })
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedConversation {
-    #[serde(flatten)]
-    pub target: CapturedTarget,
+    /// `None` when the fixture's target could not be understood; the entry's
+    /// messages still render, it just cannot be opened as a conversation.
+    #[serde(flatten, with = "target_repr")]
+    pub target: Option<ConversationRef>,
     pub name: String,
     pub messages: Vec<Message>,
 }
@@ -120,22 +91,6 @@ pub struct CapturedState {
     pub teams: Vec<CapturedTeamNode>,
     pub chats: Vec<Chat>,
     pub conversations: Vec<CapturedConversation>,
-}
-
-impl CapturedConversation {
-    /// The conversation this entry points at.
-    pub fn to_conversation(&self) -> ActiveConversation {
-        match self.target.to_conversation() {
-            ConversationRef::Channel {
-                team_id,
-                channel_id,
-            } => ActiveConversation::Channel {
-                team_id,
-                channel_id,
-            },
-            ConversationRef::Chat { chat_id } => ActiveConversation::Chat { chat_id },
-        }
-    }
 }
 
 impl CapturedState {
@@ -172,7 +127,7 @@ impl CapturedState {
 
         if let Some(conv) = self.conversations.get(conversation_idx) {
             app.set_messages(conv.messages.clone());
-            app.active = conv.to_conversation();
+            app.active = conv.target.clone();
         }
 
         app
@@ -390,18 +345,19 @@ pub fn anonymize(state: &mut CapturedState) {
     // Anonymize conversations.
     for conv in &mut state.conversations {
         let prefix = match &mut conv.target {
-            CapturedTarget::Channel {
+            Some(ConversationRef::Channel {
                 team_id,
                 channel_id,
-            } => {
+            }) => {
                 *team_id = anon.id("team", team_id);
                 *channel_id = anon.id("channel", channel_id);
                 "Channel"
             }
-            CapturedTarget::Chat { chat_id } => {
+            Some(ConversationRef::Chat { chat_id }) => {
                 *chat_id = anon.id("chat", chat_id);
                 "Chat"
             }
+            None => "Conversation",
         };
         conv.name = anon.name(prefix, &conv.name);
 
